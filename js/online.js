@@ -9,7 +9,7 @@ import { trade } from './weapons.js';
 import { topPower } from './ballistics.js';
 import { clamp } from './util.js';
 
-const VERSION = 1;              // raise when the messages change, so old copies of the page are turned away
+const VERSION = 2;              // raise when the messages change, so old copies of the page are turned away
 export const GRACE = 45000;     // how long a match waits for somebody who dropped out before the computer steps in
 const AIM_EVERY = 100;
 const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
@@ -179,6 +179,7 @@ export class Host {
     const g = this.game, c = cleanTank(aim), to = { heading: c.heading, hull: c.hull, elevation: clamp(c.elevation, -10, 90), x: k.x, z: k.z };
     k.power = clamp(c.power, 50, topPower(k));
     if (k.stock[c.weapon] > 0) k.weapon = c.weapon;
+    k.mark = c.mark;
     k.cells = Math.min(Math.floor(c.cells), k.stock.battery || 0);
     if (k.stock.fuel > 0 && !k.buried && g.terrain.heightAt(c.x, c.z) > 1) {
       to.x = c.x; to.z = c.z;
