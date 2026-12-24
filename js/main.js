@@ -40,6 +40,7 @@ const options = {
   players: [fresh(0, 'human'), fresh(1, 'rookie'), fresh(2, 'gunner'), fresh(3, 'marksman')],
   rounds: 5, cash: 10000, interest: 0.05, wind: 8, gravity: 1, arms: 4, useless: false, guide: 'short', ...store.get('options'),
 };
+let settingsOpen = false;               // phones fold the match settings away
 const swatch = k => `<u style="background:${esc(k.colour)}"></u>`;
 
 const ui = game.ui = {
@@ -54,10 +55,11 @@ const ui = game.ui = {
         <select id="driver${i}" aria-label="Who drives tank ${i + 1}">${Object.entries(DRIVERS).map(([v, d]) => `<option value="${v}" ${v === p.driver ? 'selected' : ''}>${d.label}</option>`).join('')}</select>
         <button data-drop="${i}" ${P.length < 3 ? 'disabled' : ''} aria-label="Remove tank ${i + 1}">×</button></div>`).join('')}</div>
       <button class="alt" id="add" ${P.length > 7 ? 'disabled' : ''}>Add a tank</button>
-      <div class="set">${Object.entries(SETTINGS).map(([k, [label, o]]) => `<label>${label}<select id="set-${k}">${o.map(([v, t]) => `<option value="${v}" ${v === options[k] ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`).join('')}</div>
-      <button class="go" id="start">Start match</button>
-      ${save ? `<button class="alt" id="continue">Continue saved match, round ${save.round + 1} of ${save.options.rounds}</button>` : ''}
-      <p class="keys">Set more tanks to Person to take turns on this computer. A and D turn the gun, W and S tilt it, Q and E set power, Space fires, Shift makes fine steps. Drag to look around and scroll to zoom.</p></div></section>`;
+      <button class="alt more" id="more" aria-expanded="${settingsOpen}" aria-controls="settings">Match settings</button>
+      <div class="set ${settingsOpen ? '' : 'shut'}" id="settings">${Object.entries(SETTINGS).map(([k, [label, o]]) => `<label>${label}<select id="set-${k}">${o.map(([v, t]) => `<option value="${v}" ${v === options[k] ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`).join('')}</div>
+      <div class="foot"><button class="go" id="start">Start match</button>
+      ${save ? `<button class="alt" id="continue">Continue saved match, round ${save.round + 1} of ${save.options.rounds}</button>` : ''}</div>
+      <p class="keys">Set more tanks to Person to take turns on this device. <span class="keyed">A and D turn the gun, W and S tilt it, Q and E set power, Space fires, Shift makes fine steps. Drag to look around and scroll to zoom.</span><span class="touched">Drag to look around and pinch to zoom.</span></p></div></section>`;
     const keep = () => store.set('options', options);
     P.forEach((p, i) => {
       $('name' + i).oninput = e => { p.name = e.target.value.trim() || `Tank ${i + 1}`; keep(); };
@@ -69,6 +71,7 @@ const ui = game.ui = {
       P.push({ ...fresh(c, 'gunner'), name: NAMES.slice(1).find(n => !P.some(p => p.name === n)) || `Tank ${P.length + 1}` });
       keep(); ui.title();
     };
+    $('more').onclick = e => { settingsOpen = !settingsOpen; e.currentTarget.setAttribute('aria-expanded', settingsOpen); $('settings').classList.toggle('shut', !settingsOpen); if (settingsOpen) $('more').scrollIntoView(); };
     for (const k of Object.keys(SETTINGS)) $('set-' + k).onchange = e => { options[k] = SETTINGS[k][1][e.target.selectedIndex][0]; keep(); };
     $('start').onclick = () => { sound.start(); store.set('match2', null); $('panel').innerHTML = ''; game.newMatch(structuredClone(options)); };
     if (save) $('continue').onclick = () => { sound.start(); $('panel').innerHTML = ''; game.resume(save); };
@@ -76,7 +79,7 @@ const ui = game.ui = {
 
   table(last) {
     const rows = ranking();
-    return `<table><tr><th>Tank</th><th>Rounds won</th><th>Knockouts</th><th>Damage</th><th>${last ? 'Earned' : 'Money'}</th></tr>${rows.map(k =>
+    return `<table><tr><th>Tank</th><th><span class="long">Rounds won</span><span class="short">Won</span></th><th><span class="long">Knockouts</span><span class="short">KOs</span></th><th>Damage</th><th>${last ? 'Earned' : 'Money'}</th></tr>${rows.map(k =>
       `<tr><td>${swatch(k)}${esc(k.name)}</td><td>${k.wins}</td><td>${k.kills}</td><td>${Math.round(k.dealt)}</td><td>${money(last ? k.earned : k.cash)}</td></tr>`).join('')}</table>`;
   },
 
@@ -86,7 +89,7 @@ const ui = game.ui = {
       const saver = [...game.tanks].sort((a, b) => b.interest - a.interest)[0];
       $('panel').innerHTML = `<section><h2>After round ${game.round + 1} of ${game.options.rounds}</h2>${ui.table()}
         ${saver.interest ? `<p>Savings earned ${Math.round(game.options.interest * 100)}% interest. ${esc(saver.name)} did best with ${money(saver.interest)}.</p>` : ''}
-        <button class="go" id="next">To the armoury</button></section>`;
+        <div class="foot"><button class="go" id="next">To the armoury</button></div></section>`;
       $('next').onclick = () => { $('panel').innerHTML = ''; done(); };
       $('next').focus();
     });
@@ -112,7 +115,7 @@ const ui = game.ui = {
         $('panel').innerHTML = `<section><div class="purse"><div><h2>Armoury: ${esc(me.name)}</h2>Round ${game.round + 1} of ${game.options.rounds}. ${game.options.interest ? `Unspent money earns ${Math.round(game.options.interest * 100)}%.` : 'Unspent money carries over.'}</div><b>${money(me.cash)}</b></div>
           <h3>Weapons</h3><div class="shop">${Object.entries(WEAPONS).filter(([, w]) => onSale(w, game.options)).map(card).join('')}</div>
           <h3>Gear</h3><div class="shop">${Object.entries(GEAR).filter(([, w]) => onSale(w, game.options)).map(card).join('')}</div>
-          <button class="go stick" id="next">Done</button><button class="alt" id="quit">Save and quit to title</button></section>`;
+          <div class="foot stick"><button class="go" id="next">Done</button></div><button class="alt" id="quit">Save and quit to title</button></section>`;
         $('panel').scrollTop = at;
         $('panel').querySelectorAll('[data-buy],[data-sell]').forEach(b => b.onclick = () => {
           const buying = !!b.dataset.buy, id = b.dataset.buy || b.dataset.sell, w = WEAPONS[id] || GEAR[id], d = deal(id, w);
@@ -145,7 +148,7 @@ const ui = game.ui = {
     const [best] = ranking(), top = (f, label, show) => { const k = [...game.tanks].sort((a, b) => f(b) - f(a))[0]; return f(k) > 0 ? `<li>${label}: <b>${esc(k.name)}</b>, ${show(f(k))}</li>` : ''; };
     $('panel').innerHTML = `<section><h2>${esc(best.name)} wins the match</h2>${ui.table(true)}
       <ul>${top(k => k.dealt, 'Heaviest hitter', n => `${Math.round(n)} damage`)}${top(k => k.kills, 'Most knockouts', n => n)}${top(k => k.cash, 'Fullest wallet', money)}</ul>
-      <button class="go" id="again">Play again with the same tanks</button><button class="alt" id="home">Back to title</button></section>`;
+      <div class="foot"><button class="go" id="again">Play again with the same tanks</button></div><button class="alt" id="home">Back to title</button></section>`;
     $('again').onclick = () => { $('panel').innerHTML = ''; game.newMatch(structuredClone(options)); };
     $('home').onclick = () => ui.title();
   },
@@ -191,7 +194,7 @@ const aiming = () => !paused && game.mode === 'aim' && !!game.fireNow;
 
 const charge = k => Math.min(k.cells, k.stock.battery || 0);
 function arms() {
-  const me = game.active;
+  const me = game.active, rows = [$('weapons'), $('gear')], at = rows.map(r => r.scrollLeft);
   $('weapons').innerHTML = Object.entries(WEAPONS).filter(([id]) => me.stock[id] > 0).map(([id, w]) =>
     `<button data-w="${id}" title="${w.about}" ${pressed(id === me.weapon)}>${w.name}${id !== PLAIN ? `<small>${me.stock[id]}</small>` : ''}</button>`).join('');
   $('gear').innerHTML = (WEAPONS[me.weapon].energy ? `<button data-g="cells" title="Batteries to spend on this shot. Press to add one.">Charge<small>${charge(me)} of ${Math.min(9, me.stock.battery || 0)}</small></button>` : '')
@@ -202,6 +205,7 @@ function arms() {
       const name = id === 'fuel' ? (driving ? 'Back to aiming' : 'Drive') : up ? `${w.name} ${Math.ceil(me.shield / w.absorb * 100)}%` : w.name;
       return `<button data-g="${id}" title="${w.about}" ${pressed(on)} ${no ? 'disabled' : ''}>${name}<small>${left}</small></button>`;
     }).join('');
+  rows.forEach((r, i) => { r.scrollLeft = at[i]; });   // on phones these rows scroll sideways
   $('aim').hidden = driving; $('drive').hidden = !driving;
   $('weapons').querySelectorAll('button').forEach(b => b.onclick = () => { if (aiming()) { me.weapon = b.dataset.w; sound.tick(); arms(); } });
   $('gear').querySelectorAll('button').forEach(b => b.onclick = () => {
@@ -374,6 +378,15 @@ function drawHud(dt) {
   $('arrow').setAttribute('transform', `rotate(${(Math.atan2(w.x, -w.z) / DEG - game.world.view.yaw).toFixed(1)})`);
 }
 
+// ---- phones ----
+// On a small screen the controls cover much of the view, so the camera and messages make room for them.
+const small = matchMedia('(max-width:600px),(max-height:500px)');
+let deckHeight = 0;
+new ResizeObserver(() => {
+  deckHeight = $('deck').offsetHeight;
+  if (deckHeight) $('hud').style.setProperty('--deck', deckHeight + 'px');
+}).observe($('deck'));
+
 // ---- frame loop ----
 let last = performance.now();
 function frame(now) {
@@ -384,6 +397,7 @@ function frame(now) {
   const hurry = people.length && !people.some(k => k.alive) && !$('hud').hidden ? 3 : 1;
   holdControls(dt);
   if (!paused) for (let i = 0; i < hurry; i++) game.update(dt);
+  game.world.covered = small.matches && !$('deck').classList.contains('idle') ? deckHeight : 0;
   drawHud(dt);
   drawMini(dt);
   if (!window.scorch.paused) game.world.render();

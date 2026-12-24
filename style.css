@@ -5,7 +5,7 @@ body{margin:0;overflow:hidden;background:#9db7c4;color:var(--ink);font:450 16px/
 [hidden]{display:none!important}
 #view{position:fixed;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
 #view:active{cursor:grabbing}
-button,input,select{font:inherit;color:inherit}
+button,input,select{font:inherit;color:inherit;touch-action:manipulation;-webkit-touch-callout:none}
 button{font-weight:600;border:0;border-radius:5px;cursor:pointer;min-height:44px;padding:0 14px;background:var(--pale)}
 button:hover:not(:disabled){filter:brightness(.94)}
 button:disabled{opacity:.45;cursor:default}
@@ -71,6 +71,7 @@ p{margin:6px 0 14px}
 .set label{font-size:14px;font-weight:600}
 .go{width:100%;min-height:54px;background:var(--hot);color:#1d0a03;font:800 28px var(--head)}
 .alt{width:100%;margin-top:8px}
+.more,.short,.touched{display:none}
 .keys{margin:12px 0 0;font-size:14px}
 table{width:100%;border-collapse:collapse;margin:14px 0 18px}
 th,td{padding:8px 6px;text-align:start;border-bottom:1px solid var(--line)}
@@ -85,7 +86,7 @@ h3{margin:16px 0 6px;font:800 23px/1.1 var(--head)}
 .shop footer{grid-column:1/-1;display:grid;grid-template-columns:1fr auto auto;gap:6px;align-items:center;font-size:14px;margin-top:4px}
 .shop button{background:#fff;min-height:40px}
 .shop .buy{background:var(--deep);color:#fff}
-#panel .go.stick{margin-top:18px}
+#panel .stick{margin-top:18px}
 @media(max-width:1000px){
   #deck{grid-template-columns:minmax(0,1fr) 88px;gap:8px;padding:10px}
   #mini{display:none}#aim,#drive{grid-column:1/-1}
@@ -93,5 +94,45 @@ h3{margin:16px 0 6px;font:800 23px/1.1 var(--head)}
   #arms button{flex:none;min-height:42px}
   #say{top:120px;font-size:25px}
 }
-@media(max-width:600px){#top{grid-template-columns:auto auto 1fr}#scores{font-size:13px;padding:6px 8px}#scores div{gap:6px}#wind{padding-inline-end:10px}#tools{flex-direction:column;gap:5px}#tools button{font-size:13px;padding:0 10px}.set{grid-template-columns:repeat(2,minmax(0,1fr))}.crew div{grid-template-columns:10px minmax(0,1fr) 112px 40px;gap:6px}#panel>section{padding:16px}table{font-size:14px}th,td{padding:7px 3px}}
+@media(max-width:600px){
+  #top{grid-template-columns:auto auto 1fr}
+  #tools{flex-direction:column;gap:5px}
+}
+@media(pointer:coarse){.keyed{display:none}.touched{display:inline}}
+/* Phones, either way up. The same query is in js/main.js. */
+@media(max-width:600px),(max-height:500px){
+  #scores{font-size:13px;padding:6px 8px}#scores div{gap:6px}
+  #wind{padding-inline-end:10px}#tools button{font-size:13px;padding:0 10px}
+  #say{top:auto;bottom:calc(var(--deck,200px) + 20px);font-size:24px}
+  #panel{--pad:10px;padding:var(--pad)}
+  #panel>section{padding:14px}
+  h1{font-size:46px;margin-bottom:8px}h2{font-size:28px}.lead{display:none}
+  .start .card{padding:14px 14px 0}
+  .crew div{grid-template-columns:10px minmax(0,1fr) 130px 40px;gap:6px}.crew u{width:10px}
+  .crew input,.crew select{padding:0 8px}
+  .more{display:block}.set.shut{display:none}
+  .set{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .set select{font-size:16px} /* iOS zooms the page in on anything smaller */
+  .foot{position:sticky;bottom:calc(-1*var(--pad));padding:10px 0;background:var(--paper);z-index:1}
+  .go{font-size:23px;min-height:50px}
+  .keys{margin:0;padding-bottom:12px}
+  .purse{top:calc(-1*var(--pad));flex-wrap:nowrap;font-size:13px}.purse b{font-size:30px}
+  .shop p{min-height:0}
+  table{font-size:14px}th,td{padding:7px 3px}
+  td:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:120px}td u{margin-inline-end:6px}
+  .long{display:none}.short{display:inline}
+}
+@media(max-height:500px) and (min-width:601px){
+  #scores{display:grid;grid-template-rows:repeat(4,auto);grid-auto-flow:column;column-gap:14px}
+  #deck{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 84px;padding:8px;bottom:8px}
+  #aim,#drive{grid-column:1}#arms{justify-content:center}
+  #top{grid-template-columns:auto auto 1fr}
+  #aim label{grid-template-columns:58px 40px 1fr 40px 42px;font-size:14px}
+  #aim button,#aim input{height:40px;min-height:40px}
+  .start .crew{grid-template-columns:1fr 1fr;gap:6px 14px}
+  #panel>section.start{width:100%}
+  .start #add,.start #more{float:left;width:calc(50% - 4px)}.start #more{margin-left:8px}
+  .start .set,.start .foot{clear:both}
+  .set{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
 @media(prefers-reduced-motion:reduce){#deck{transition:none}}
