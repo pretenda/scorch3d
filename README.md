@@ -27,4 +27,12 @@ from `https://<user>.github.io/<repo>/`.
 | `js/main.js` | Screens, controls, minimap |
 | `js/audio.js` | Synthesised sound |
 
+## Weapons and accessories
+
+The 33 weapons and 15 accessories use the names, prices, bundle sizes, blast radii and arms levels
+listed in the manual of the original Scorched Earth 1.5. The manual has no figures for damage,
+shield strength, tunnelling warhead counts or money earned, so those are this game's own; they are
+marked `(ours)` in `js/weapons.js`. One original pixel is `PX` (0.44) metres here. As in the
+original, items with no effect (the Earth Disrupter) are only on sale if "Useless items" is on.
+
 Three.js r186 is in `vendor/` under the MIT licence.
