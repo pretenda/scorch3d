@@ -1,12 +1,15 @@
 // Page glue: panels, controls, name tags, minimap, and the frame loop.
 import { Game, HALF } from './game.js';
-import { WEAPONS, GEAR, RESALE, MOST, PLAIN, addStock, isShield, onSale, priceOf } from './weapons.js';
+import { WEAPONS, GEAR, PLAIN, deal, trade, isShield, onSale } from './weapons.js';
 import { DRIVERS } from './ai.js';
 import { PAINT } from './world.js';
 import { topPower } from './ballistics.js';
 import { N } from './terrain.js';
 import { clamp, headingTo, DEG } from './util.js';
 import { sound } from './audio.js';
+import { Host, Guest } from './online.js';
+import { cleanCode, CODE_LENGTH } from './net.js';
+import { cleanName } from './wire.js';
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
@@ -40,42 +43,125 @@ const options = {
   players: [fresh(0, 'human'), fresh(1, 'rookie'), fresh(2, 'gunner'), fresh(3, 'marksman')],
   rounds: 5, cash: 10000, interest: 0.05, wind: 8, gravity: 1, arms: 4, useless: false, guide: 'short', ...store.get('options'),
 };
+while (options.players.length < 2) options.players.push(fresh(options.players.length, 'gunner'));   // a host may have saved only themselves
 let settingsOpen = false;               // phones fold the match settings away
 const swatch = k => `<u style="background:${esc(k.colour)}"></u>`;
 
+const visit = {                         // this tab only, so a reload can find its way back into a game
+  get(k) { try { return sessionStorage.getItem('scorch3d.' + k); } catch { return null; } },
+  set(k, v) { try { v == null ? sessionStorage.removeItem('scorch3d.' + k) : sessionStorage.setItem('scorch3d.' + k, v); } catch { /* private mode */ } },
+};
+/** Fill the panel. In an online game this can land on top of an open menu, which it replaces. */
+function panel(html) { paused = false; $('panel').innerHTML = html; }
+const online = () => game.host || game.guest;
+const invite = code => `${location.origin}${location.pathname}?join=${code}`;
+const addressBar = code => { try { history.replaceState(null, '', code ? '?join=' + code : location.pathname); } catch { /* sandboxed */ } };
+const crewRow = (k, tail = '') => `<div>${swatch(k)}<b>${esc(k.name)}</b><span>${tail || (k.driver === 'human' ? 'Person' : DRIVERS[k.driver]?.label || '')}</span>`;
+
 const ui = game.ui = {
+  /** The first screen. While hosting it doubles as the lobby. */
   title() {
+    const host = game.host, guests = host?.seats || [];
     game.reset();
     game.world.clearTanks(); game.tanks = [];
-    $('hud').hidden = true; $('tags').innerHTML = '';
-    const save = store.get('match2'), P = options.players;
+    $('hud').hidden = true; $('tags').innerHTML = ''; paused = false;
+    const save = !host && store.get('match2'), P = options.players;
     $('panel').innerHTML = `<section class="start"><h1>Scorch3D</h1>
       <p class="lead">One island, several tanks, and a great deal of loose earth.</p>
-      <div class="card"><div class="crew">${P.map((p, i) => `<div>${swatch(p)}<input id="name${i}" maxlength="14" value="${esc(p.name)}" aria-label="Name of tank ${i + 1}">
+      <div class="card">${host ? `<div class="code"><span>Game code</span><b id="code">${host.code}</b><button id="invite">Send invite</button></div>
+        <p id="invited">Friends open this page, choose Join online and type the code.</p>` : ''}<div class="crew">${P.map((p, i) => `<div>${swatch(p)}<input id="name${i}" maxlength="14" value="${esc(p.name)}" aria-label="Name of tank ${i + 1}">
         <select id="driver${i}" aria-label="Who drives tank ${i + 1}">${Object.entries(DRIVERS).map(([v, d]) => `<option value="${v}" ${v === p.driver ? 'selected' : ''}>${d.label}</option>`).join('')}</select>
-        <button data-drop="${i}" ${P.length < 3 ? 'disabled' : ''} aria-label="Remove tank ${i + 1}">×</button></div>`).join('')}</div>
-      <button class="alt" id="add" ${P.length > 7 ? 'disabled' : ''}>Add a tank</button>
+        <button data-drop="${i}" ${P.length + guests.length < 3 || P.length < 2 ? 'disabled' : ''} aria-label="Remove tank ${i + 1}">×</button></div>`).join('')}${guests.map((g, i) => `${crewRow(g, 'Online')}<button data-kick="${i}" aria-label="Remove ${esc(g.name)}">×</button></div>`).join('')}</div>
+      <button class="alt" id="add" ${P.length + guests.length > 7 ? 'disabled' : ''}>Add a tank</button>
       <button class="alt more" id="more" aria-expanded="${settingsOpen}" aria-controls="settings">Match settings</button>
       <div class="set ${settingsOpen ? '' : 'shut'}" id="settings">${Object.entries(SETTINGS).map(([k, [label, o]]) => `<label>${label}<select id="set-${k}">${o.map(([v, t]) => `<option value="${v}" ${v === options[k] ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`).join('')}</div>
-      <div class="foot"><button class="go" id="start">Start match</button>
-      ${save ? `<button class="alt" id="continue">Continue saved match, round ${save.round + 1} of ${save.options.rounds}</button>` : ''}</div>
+      <div class="foot"><button class="go" id="start" ${P.length + guests.length < 2 ? 'disabled' : ''}>Start match</button>
+      ${host ? '<button class="alt" id="shut">Stop hosting</button>' : '<div class="pair"><button class="alt" id="host">Host online</button><button class="alt" id="join">Join online</button></div>'}
+      ${save ? `<button class="alt" id="continue">Continue saved ${save.online ? 'online ' : ''}match, round ${save.round + 1} of ${save.options.rounds}</button>` : ''}</div>
       <p class="keys">Set more tanks to Person to take turns on this device. <span class="keyed">A and D turn the gun, W and S tilt it, Q and E set power, Space fires, Shift makes fine steps. Drag to look around and scroll to zoom.</span><span class="touched">Drag to look around and pinch to zoom.</span></p></div></section>`;
     const keep = () => store.set('options', options);
     P.forEach((p, i) => {
       $('name' + i).oninput = e => { p.name = e.target.value.trim() || `Tank ${i + 1}`; keep(); };
-      $('driver' + i).onchange = e => { p.driver = e.target.value; keep(); };
+      if (host) $('name' + i).onchange = () => host.lobby();
+      $('driver' + i).onchange = e => { p.driver = e.target.value; keep(); if (host) host.lobby(); };
     });
-    $('panel').querySelectorAll('[data-drop]').forEach(b => b.onclick = () => { P.splice(b.dataset.drop, 1); keep(); ui.title(); });
+    $('panel').querySelectorAll('[data-drop]').forEach(b => b.onclick = () => { P.splice(b.dataset.drop, 1); keep(); redraw(); });
+    $('panel').querySelectorAll('[data-kick]').forEach(b => b.onclick = () => host.kick(guests[b.dataset.kick]));
+    const redraw = () => (host ? host.lobby() : ui.title());
     $('add').onclick = () => {
-      const c = PAINT.findIndex(c => !P.some(p => p.colour === c));
+      const c = PAINT.findIndex(c => ![...P, ...guests].some(p => p.colour === c));
       P.push({ ...fresh(c, 'gunner'), name: NAMES.slice(1).find(n => !P.some(p => p.name === n)) || `Tank ${P.length + 1}` });
-      keep(); ui.title();
+      keep(); redraw();
     };
     $('more').onclick = e => { settingsOpen = !settingsOpen; e.currentTarget.setAttribute('aria-expanded', settingsOpen); $('settings').classList.toggle('shut', !settingsOpen); if (settingsOpen) $('more').scrollIntoView(); };
     for (const k of Object.keys(SETTINGS)) $('set-' + k).onchange = e => { options[k] = SETTINGS[k][1][e.target.selectedIndex][0]; keep(); };
-    $('start').onclick = () => { sound.start(); store.set('match2', null); $('panel').innerHTML = ''; game.newMatch(structuredClone(options)); };
-    if (save) $('continue').onclick = () => { sound.start(); $('panel').innerHTML = ''; game.resume(save); };
+    $('start').onclick = () => { sound.start(); store.set('match2', null); begin(); };
+    if (save) $('continue').onclick = () => { sound.start(); if (save.online) openGame(save); else { panel(''); game.resume(save); } };
+    if (host) {
+      $('shut').onclick = () => { host.close(); while (P.length < 2) P.push(fresh(PAINT.findIndex(c => !P.some(p => p.colour === c)), 'gunner')); ui.title(); };
+      $('invite').onclick = async () => {
+        const url = invite(host.code);
+        try {
+          if (navigator.share) return await navigator.share({ title: 'Scorch3D', text: `Join my Scorch3D game with code ${host.code}`, url });
+          await navigator.clipboard.writeText(url);
+          if ($('invite')) $('invite').textContent = 'Link copied';
+        } catch (e) { if (e.name !== 'AbortError' && $('invited')) $('invited').textContent = url; }
+      };
+    } else {
+      $('host').onclick = () => { sound.start(); openGame(); };
+      $('join').onclick = () => { sound.start(); ui.joining(); };
+    }
   },
+
+  // ---- online ----
+  joining(code = '', problem = '') {
+    game.reset();
+    $('hud').hidden = true; $('tags').innerHTML = '';
+    panel(`<section class="small"><h2>Join an online game</h2><form id="joinform">
+      <label class="field">Your name<input id="myname" maxlength="14" autocomplete="off" value="${esc(store.get('name') || '')}" required></label>
+      <label class="field">Game code<input id="mycode" class="codein" maxlength="${CODE_LENGTH + 3}" autocomplete="off" autocapitalize="characters" spellcheck="false" value="${esc(code)}" required></label>
+      <p id="problem" role="alert">${esc(problem)}</p><button class="go" id="joingo">Join</button></form><button class="alt" id="home">Back</button></section>`);
+    $('home').onclick = () => { guestTry?.leave(); addressBar(); ui.title(); };
+    $('mycode').oninput = e => { e.target.value = cleanCode(e.target.value); };
+    $('joinform').onsubmit = e => {
+      e.preventDefault();
+      sound.start();
+      const name = cleanName($('myname').value), c = cleanCode($('mycode').value);
+      if (!name) { $('problem').textContent = 'Type a name first.'; return; }
+      if (c.length !== CODE_LENGTH) { $('problem').textContent = `The code has ${CODE_LENGTH} letters.`; return; }
+      store.set('name', name);
+      joinGame(c, name);
+    };
+    (store.get('name') ? $(code ? 'joingo' : 'mycode') : $('myname')).focus();
+  },
+  crew() {                               // somebody joined or left: redraw the lobby around whatever is being typed
+    const el = document.activeElement, id = el?.id, at = el?.selectionStart, top = $('panel').scrollTop;
+    ui.title();
+    $('panel').scrollTop = top;
+    if (id && $(id)) { $(id).focus({ preventScroll: true }); if (at != null) try { $(id).setSelectionRange(at, at); } catch { /* not a text box */ } }
+  },
+  locals: () => (game.tanks.length ? game.tanks.filter(k => !k.remote) : options.players),
+  freeColour: guests => { const used = [...options.players, ...guests].map(p => p.colour); return used.length < 8 && PAINT.find(c => !used.includes(c)); },
+  lobby(tanks) {
+    $('hud').hidden = true; $('tags').innerHTML = '';
+    panel(`<section class="small"><h2>Game ${esc(game.guest.code)}</h2><p>You're in. Waiting for ${esc(game.guest.hostName)} to start the match.</p>
+      <div class="crew">${tanks.map(k => crewRow(k) + '</div>').join('')}</div><button class="alt" id="leave">Leave</button></section>`);
+    $('leave').onclick = leave;
+  },
+  /** Done here, but others are not. */
+  hold(names) {
+    $('hud').hidden = true; $('tags').innerHTML = '';
+    panel(`<section class="small"><h2>Ready</h2><p id="pending" role="status"></p>
+      ${game.host ? '<button class="alt" id="go">Start without waiting</button>' : ''}<button class="alt" id="leave">${game.host ? 'Save and quit to title' : 'Leave the game'}</button></section>`);
+    if (game.host) $('go').onclick = () => game.host.skip();
+    $('leave').onclick = leave;
+    ui.pending(names);
+  },
+  pending(names) { if ($('pending')) $('pending').textContent = names.length ? `Still in the armoury: ${names.join(', ')}.` : 'Waiting for the round to start.'; },
+  link(text) { $('net').textContent = text; $('net').hidden = !text; },
+  over(text) { visit.set('room', null); addressBar(); ui.joining('', text); },
+  cheer() { sound.win(); },
+  save() { const h = game.host; if (!game.guest) store.set('match2', { ...game.saved(), ...(h && { online: h.saved() }) }); },
 
   table(last) {
     const rows = ranking();
@@ -84,12 +170,14 @@ const ui = game.ui = {
   },
 
   standings() {
+    const guest = game.guest;
     $('hud').hidden = true; $('tags').innerHTML = '';
     return new Promise(done => {
       const saver = [...game.tanks].sort((a, b) => b.interest - a.interest)[0];
-      $('panel').innerHTML = `<section><h2>After round ${game.round + 1} of ${game.options.rounds}</h2>${ui.table()}
+      panel(`<section><h2>After round ${game.round + 1} of ${game.options.rounds}</h2>${ui.table()}
         ${saver.interest ? `<p>Savings earned ${Math.round(game.options.interest * 100)}% interest. ${esc(saver.name)} did best with ${money(saver.interest)}.</p>` : ''}
-        <div class="foot"><button class="go" id="next">To the armoury</button></div></section>`;
+        ${guest ? `<p>Waiting for ${esc(guest.hostName)} to continue.</p><button class="alt" id="leave">Leave the game</button>` : '<div class="foot"><button class="go" id="next">To the armoury</button></div>'}</section>`);
+      if (guest) { $('leave').onclick = leave; return; }
       $('next').onclick = () => { $('panel').innerHTML = ''; done(); };
       $('next').focus();
     });
@@ -97,34 +185,30 @@ const ui = game.ui = {
 
   shop(g, me) {
     $('hud').hidden = true; $('tags').innerHTML = '';
-    store.set('match2', game.saved());
+    ui.save();
     return new Promise(done => {
       const left = game.options.rounds - game.round;
-      const deal = (id, w) => {          // what one press buys or sells
-        const have = me.stock[id] || 0, unit = w.units || 1, lot = Math.min(have, w.pack * unit), price = priceOf(w, left);
-        return { have, price, lot, back: Math.round(price * RESALE * lot / (w.pack * unit)),
-          canBuy: have < (w.perRound ? 1 : MOST * unit) && me.cash >= price, canSell: lot > 0 && have !== Infinity };
-      };
       const card = ([id, w]) => {
-        const d = deal(id, w), have = d.have === Infinity ? 'unlimited' : Math.floor(d.have) + (w.units ? ' units' : '');
+        const d = deal(me, id, game.options, left), have = d.have === Infinity ? 'unlimited' : Math.floor(d.have) + (w.units ? ' units' : '');
         return `<article><b>${w.name}${w.pack > 1 ? ` ×${w.pack}` : ''}</b><b>${money(d.price)}</b><p>${w.about}</p>
           <footer><span>You have ${have}</span><button data-sell="${id}" ${d.canSell ? '' : 'disabled'} title="Sell for ${money(d.back)}">Sell</button><button class="buy" data-buy="${id}" ${d.canBuy ? '' : 'disabled'}>Buy</button></footer></article>`;
       };
       const draw = focus => {
         const at = $('panel').scrollTop;
-        $('panel').innerHTML = `<section><div class="purse"><div><h2>Armoury: ${esc(me.name)}</h2>Round ${game.round + 1} of ${game.options.rounds}. ${game.options.interest ? `Unspent money earns ${Math.round(game.options.interest * 100)}%.` : 'Unspent money carries over.'}</div><b>${money(me.cash)}</b></div>
+        panel(`<section><div class="purse"><div><h2>Armoury: ${esc(me.name)}</h2>Round ${game.round + 1} of ${game.options.rounds}. ${game.options.interest ? `Unspent money earns ${Math.round(game.options.interest * 100)}%.` : 'Unspent money carries over.'}</div><b>${money(me.cash)}</b></div>
           <h3>Weapons</h3><div class="shop">${Object.entries(WEAPONS).filter(([, w]) => onSale(w, game.options)).map(card).join('')}</div>
           <h3>Gear</h3><div class="shop">${Object.entries(GEAR).filter(([, w]) => onSale(w, game.options)).map(card).join('')}</div>
-          <div class="foot stick"><button class="go" id="next">Done</button></div><button class="alt" id="quit">Save and quit to title</button></section>`;
+          <div class="foot stick"><button class="go" id="next">Done</button></div><button class="alt" id="quit">${game.guest ? 'Leave the game' : 'Save and quit to title'}</button></section>`);
         $('panel').scrollTop = at;
         $('panel').querySelectorAll('[data-buy],[data-sell]').forEach(b => b.onclick = () => {
-          const buying = !!b.dataset.buy, id = b.dataset.buy || b.dataset.sell, w = WEAPONS[id] || GEAR[id], d = deal(id, w);
-          if (buying) { me.cash -= d.price; addStock(me.stock, id); } else { me.cash += d.back; me.stock[id] -= d.lot; }
-          sound.clank(); store.set('match2', game.saved());
+          const buying = !!b.dataset.buy, id = b.dataset.buy || b.dataset.sell;
+          trade(me, id, buying, game.options, left);
+          game.guest?.send({ t: buying ? 'buy' : 'sell', id });
+          sound.clank(); ui.save();
           draw(b.dataset.buy ? `[data-buy="${id}"]` : `[data-sell="${id}"]`);
         });
         $('next').onclick = () => { sound.start(); $('panel').innerHTML = ''; done(); };
-        $('quit').onclick = () => ui.title();
+        $('quit').onclick = leave;
         if (focus) $('panel').querySelector(focus)?.focus({ preventScroll: true });
       };
       draw();
@@ -136,24 +220,26 @@ const ui = game.ui = {
   defend(g, me) {
     return new Promise(done => {
       const ids = Object.keys(GEAR).filter(id => isShield(GEAR[id]) && me.stock[id] > 0);
-      $('panel').innerHTML = `<section class="small"><h2>Auto Defense: ${esc(me.name)}</h2><p>Raise a shield before the first shot?</p>
-        ${ids.map(id => `<button class="go" style="margin-bottom:8px" data-up="${id}">${GEAR[id].name} (${me.stock[id]})</button>`).join('')}<button class="alt" data-up="">Not this round</button></section>`;
+      panel(`<section class="small"><h2>Auto Defense: ${esc(me.name)}</h2><p>Raise a shield before the first shot?</p>
+        ${ids.map(id => `<button class="go" style="margin-bottom:8px" data-up="${id}">${GEAR[id].name} (${me.stock[id]})</button>`).join('')}<button class="alt" data-up="">Not this round</button></section>`);
       $('panel').querySelectorAll('[data-up]').forEach(b => b.onclick = () => { $('panel').innerHTML = ''; done(b.dataset.up); });
     });
   },
 
   results() {
     $('hud').hidden = true; $('tags').innerHTML = '';
-    store.set('match2', null);
+    const guest = game.guest;
+    if (!guest) store.set('match2', null);
     const [best] = ranking(), top = (f, label, show) => { const k = [...game.tanks].sort((a, b) => f(b) - f(a))[0]; return f(k) > 0 ? `<li>${label}: <b>${esc(k.name)}</b>, ${show(f(k))}</li>` : ''; };
-    $('panel').innerHTML = `<section><h2>${esc(best.name)} wins the match</h2>${ui.table(true)}
+    panel(`<section><h2>${esc(best.name)} wins the match</h2>${ui.table(true)}
       <ul>${top(k => k.dealt, 'Heaviest hitter', n => `${Math.round(n)} damage`)}${top(k => k.kills, 'Most knockouts', n => n)}${top(k => k.cash, 'Fullest wallet', money)}</ul>
-      <div class="foot"><button class="go" id="again">Play again with the same tanks</button></div><button class="alt" id="home">Back to title</button></section>`;
-    $('again').onclick = () => { $('panel').innerHTML = ''; game.newMatch(structuredClone(options)); };
-    $('home').onclick = () => ui.title();
+      ${guest ? `<p>${esc(guest.hostName)} can start another match. Stay here to play again.</p>` : '<div class="foot"><button class="go" id="again">Play again with the same tanks</button></div>'}<button class="alt" id="home">${guest ? 'Leave the game' : 'Back to title'}</button></section>`);
+    if (!guest) $('again').onclick = begin;
+    $('home').onclick = leave;
   },
 
   round() {
+    panel('');
     $('hud').hidden = false; $('deck').classList.add('idle');
     $('tags').innerHTML = game.tanks.map((k, i) => `<button class="tag" data-k="${i}" title="Point at ${esc(k.name)}"><span>${esc(k.name)}</span><i><b style="background:${esc(k.colour)}"></b></i></button>`).join('');
     $('tags').querySelectorAll('.tag').forEach(t => t.onclick = () => {
@@ -164,7 +250,7 @@ const ui = game.ui = {
     miniBase = null;
   },
 
-  turn(g, k) { const h = k.driver === 'human'; driving = false; $('deck').classList.toggle('idle', !h); $('fire').disabled = !h; if (h) { arms(); sync(); } },
+  turn(g, k) { const h = game.mine(k); if (game.guest && !paused) panel(''); driving = false; $('deck').classList.toggle('idle', !h); $('fire').disabled = !h; if (h) { arms(); sync(); } },
   busy() { $('deck').classList.add('idle'); $('fire').disabled = true; driving = false; document.activeElement?.blur(); },
   say(t) { $('say').textContent = t; },
   damage(k, n) {
@@ -176,16 +262,74 @@ const ui = game.ui = {
 
   pause() {
     if ($('hud').hidden || paused || $('panel').innerHTML) return;
+    const late = game.host?.waitingFor() || [];
+    $('panel').innerHTML = `<section class="small"><h2>${online() ? `Game ${esc(online().code)}` : 'Paused'}</h2><p>${game.guest ? 'The game carries on while this is open.' : game.host ? 'The game carries on while this is open. Quitting ends it for everyone and keeps the match as it was in the last armoury.' : 'Quitting keeps your match as it was in the last armoury.'}</p>
+      ${late.length ? `<button class="alt" id="skip">Let the computer take ${esc(late[0])}'s turn</button>` : ''}
+      <button class="go" id="back">Resume</button><button class="alt" id="mute">${sound.muted ? 'Turn sound on' : 'Turn sound off'}</button><button class="alt" id="leave">${game.guest ? 'Leave the game' : 'Quit to title'}</button></section>`;
     paused = true;
-    $('panel').innerHTML = `<section class="small"><h2>Paused</h2><p>Quitting keeps your match as it was in the last armoury.</p>
-      <button class="go" id="back">Resume</button><button class="alt" id="mute">${sound.muted ? 'Turn sound on' : 'Turn sound off'}</button><button class="alt" id="leave">Quit to title</button></section>`;
+    if (late.length) $('skip').onclick = () => { ui.unpause(); game.host?.skip(); };
     $('back').onclick = ui.unpause;
     $('mute').onclick = e => { sound.muted = !sound.muted; e.target.textContent = sound.muted ? 'Turn sound on' : 'Turn sound off'; };
-    $('leave').onclick = () => { paused = false; ui.title(); };
+    $('leave').onclick = leave;
     $('back').focus();
   },
   unpause() { paused = false; $('panel').innerHTML = ''; },
 };
+
+// ---- starting, joining and leaving online games ----
+let guestTry = null;                     // the game this device is joining or playing in as a guest
+function begin() {
+  panel('');
+  const o = structuredClone(options);
+  if (game.host) o.players = game.host.players(o.players);
+  game.newMatch(o);
+}
+async function openGame(save) {
+  let gone = false;
+  panel(`<section class="small"><h2>${save ? 'Reopening your game' : 'Setting up your game'}</h2><p role="status">${save ? 'Getting the same code back. After a reload this can take a minute or two.' : 'Getting a code for your friends.'}</p><button class="alt" id="home">Cancel</button></section>`);
+  $('home').onclick = () => { gone = true; ui.title(); };
+  try {
+    const host = await Host.open(game, ui, save?.online);
+    if (gone) return host.close();
+    stayAwake();
+    if (save) { panel(''); game.resume(save); } else ui.title();
+  } catch (e) {
+    if (gone) return;
+    panel(`<section class="small"><h2>Could not open an online game</h2><p>${esc(e.message)}</p><button class="go" id="home">Back</button></section>`);
+    $('home').onclick = () => ui.title();
+  }
+}
+async function joinGame(code, name) {
+  const token = visit.get('token') || crypto.randomUUID();
+  visit.set('token', token);
+  guestTry?.leave();
+  const guest = guestTry = new Guest(game, ui, code, name, token);
+  $('joingo').disabled = true; $('joingo').textContent = 'Joining…'; $('problem').textContent = '';
+  try {
+    await guest.join();
+    if (guest.closed) return;
+    visit.set('room', code); addressBar(code);
+    stayAwake();
+  } catch (e) { if (!guest.closed) { guest.closed = true; ui.joining(code, e.message); } }
+}
+function leave() {
+  if (guestTry) { guestTry.leave(); guestTry = null; visit.set('room', null); addressBar(); }
+  game.host?.close();
+  ui.title();
+}
+/** A phone that locks its screen drops out of the game, so ask it not to. */
+let wake = null;
+async function stayAwake() { try { if (online() && (!wake || wake.released)) wake = await navigator.wakeLock.request('screen'); } catch { /* not supported, or battery saver */ } }
+document.addEventListener('visibilitychange', () => { if (!document.hidden) stayAwake(); else if (online()) hiddenAt = performance.now(); });
+// Hidden pages get no animation frames, and a hidden host would stop the game for everyone.
+let hiddenAt = 0;
+setInterval(() => {
+  if (!document.hidden || !online()) return;
+  const now = performance.now();
+  for (let left = Math.min(3, (now - hiddenAt) / 1000); left > 0; left -= 0.05) game.update(0.05);
+  hiddenAt = now;
+}, 250);
+
 const ranking = () => [...game.tanks].sort((a, b) => b.wins - a.wins || b.kills - a.kills || b.dealt - a.dealt);
 
 let paused = false, driving = false;
@@ -371,7 +515,7 @@ function drawHud(dt) {
   const key = game.tanks.map(k => [Math.ceil(k.hp), k.alive, k.active].join()).join('|');
   if (key !== scoreKey) {
     scoreKey = key;
-    $('scores').innerHTML = game.tanks.map(k => `<div class="${k.alive ? '' : 'out'} ${k.active ? 'now' : ''}"><u style="background:${k.colour}"></u>${esc(k.name)}<em>${Math.ceil(k.hp)}</em></div>`).join('');
+    $('scores').innerHTML = game.tanks.map(k => `<div class="${k.alive ? '' : 'out'} ${k.active ? 'now' : ''}"><u style="background:${esc(k.colour)}"></u>${esc(k.name)}<em>${Math.ceil(k.hp)}</em></div>`).join('');
   }
   const w = game.env.wind;
   $('windv').textContent = Math.round(Math.hypot(w.x, w.z) * 3);
@@ -396,8 +540,9 @@ function frame(now) {
   const people = game.tanks.filter(k => k.driver === 'human');
   const hurry = people.length && !people.some(k => k.alive) && !$('hud').hidden ? 3 : 1;
   holdControls(dt);
-  if (!paused) for (let i = 0; i < hurry; i++) game.update(dt);
+  if (!paused || online()) for (let i = 0; i < hurry; i++) game.update(dt);
   game.world.covered = small.matches && !$('deck').classList.contains('idle') ? deckHeight : 0;
+  online()?.frame();
   drawHud(dt);
   drawMini(dt);
   if (!window.scorch.paused) game.world.render();
@@ -405,5 +550,9 @@ function frame(now) {
 }
 window.scorch = { game, frame, paused: false };   // handy in the console
 addEventListener('resize', () => game.world.resize());
-ui.title();
+const invited = cleanCode(new URLSearchParams(location.search).get('join'));
+if (invited) {
+  ui.joining(invited);
+  if (visit.get('room') === invited && store.get('name')) joinGame(invited, store.get('name'));   // back after a reload
+} else ui.title();
 requestAnimationFrame(frame);

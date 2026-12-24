@@ -4,12 +4,15 @@ import { World, THEMES } from './world.js';
 import { WEAPONS, GEAR, PLAIN, PX, BORES, UNGUIDED, isShield, startingStock } from './weapons.js';
 import { launch, stepShell, contact, forecast, topPower, STEP, BODY, DOME } from './ballistics.js';
 import { planTurn, shopFor, solve } from './ai.js';
+import { cleanOptions, cleanTank, packTank, applyGround, diffGround, wholeGround, snapGround } from './wire.js';
 import { clamp, headingTo, lerp, makeRng, turnBetween, direction } from './util.js';
 import { sound } from './audio.js';
 
 export const PAY = { damage: 40, kill: 4000, win: 5000, round: 1000 };
 const LINES = ['Mind your paintwork.', 'This one has your name on it.', 'Hold still a moment.', 'I measured twice.', 'Wind, do your worst.',
   'Try not to take it personally.', 'That hill was in my way.', 'I hope you packed a parachute.', 'Somebody hold my tea.', 'Close your hatch.'];
+const TICK = 1 / 60;                     // the rules run on a fixed clock, so every screen in an online game sees the same shot
+const newSeed = () => Math.floor(Math.random() * 2 ** 31);
 const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 
 export class Game {
@@ -18,23 +21,33 @@ export class Game {
     this.tanks = [];
     this.env = { wind: { x: 2, z: 1 }, gravity: 1 };
     this.look = { yaw: 0, pitch: 0.36, dist: 27 };
+    this.luck = Math.random;           // chance that affects play; seeded for each shot
+    this.host = null;                  // set while hosting an online game (see online.js)
+    this.guest = null;                 // set while playing in somebody else's
     this.match = 0;                    // bumped to abandon a running match
     this.reset();
-    this.buildMap(Math.floor(Math.random() * 1e9));
+    this.buildMap(newSeed());
   }
+
+  /** Is this tank driven by somebody at this device? */
+  mine(k) { return k?.driver === 'human' && (this.guest ? this.tanks[this.guest.seat] === k : !k.remote); }
+
+  /** Show a line of text here and on every guest's screen. */
+  tell(text) { this.ui.say(text); this.host?.emit({ t: 'say', text }); }
 
   /** Drop everything in flight. A match that was waiting on any of it simply never resumes. */
   reset() {
     this.match++;
     for (const b of this.bodies || []) this.world.removeShell(b.mesh);
     this.bodies = []; this.flames = []; this.waiting = []; this.timers = [];
-    this.tween = this.fireNow = this.active = this.lead = this.trail = null;
+    this.lag = this.owed = 0;
+    this.glide = this.tween = this.fireNow = this.active = this.lead = this.trail = null;
     this.mode = 'title';
   }
 
-  buildMap(seed) {
+  buildMap(seed, theme) {
     const rng = makeRng(seed), names = Object.keys(THEMES);
-    this.themeAt = (this.themeAt ?? Math.floor(rng() * names.length)) + 1;
+    this.themeAt = theme ?? (this.themeAt ?? Math.floor(rng() * names.length)) + 1;
     this.world.setTheme(names[this.themeAt % names.length]);
     this.terrain = new Terrain(seed, SHAPE_NAMES[Math.floor(rng() * SHAPE_NAMES.length)]);
     this.world.setTerrain(this.terrain);
@@ -58,8 +71,8 @@ export class Game {
   }
 
   saved() {
-    return { options: this.options, round: this.round, tanks: this.tanks.map(({ name, driver, colour, cash, wins, kills, dealt, earned, stock, stocked }) =>
-      ({ name, driver, colour, cash, wins, kills, dealt, earned, stock, stocked })) };
+    return { options: this.options, round: this.round, tanks: this.tanks.map(({ name, driver, colour, cash, wins, kills, dealt, earned, stock, stocked, remote }) =>
+      ({ name, driver, colour, cash, wins, kills, dealt, earned, stock, stocked, remote })) };
   }
 
   async play(resumed = false) {
@@ -68,21 +81,35 @@ export class Game {
       if (!resumed) for (const k of this.tanks) { k.stocked = k.driver !== 'human'; if (k.stocked) shopFor(k, this.options); }
       resumed = false;
       this.mode = 'title';
-      for (const k of this.tanks) if (!k.stocked) {
+      this.host?.stage(() => ({ t: 'shop', ...this.scene() }));
+      // People at this device shop one after another; people online all shop at the same time.
+      const away = this.tanks.filter(k => k.remote && !k.stocked).map(k => this.host.shopped(k));
+      for (const k of this.tanks) if (!k.stocked && !k.remote) {
         await this.ui.shop(this, k);
         if (!live()) return;
         k.stocked = true;
+        this.host?.stocked();
       }
+      if (away.length) { this.ui.hold(this.host.unready()); await Promise.all(away); if (!live()) return; }
       await this.playRound(live);
       if (!live()) return;
-      if (this.round + 1 < this.options.rounds) { await this.ui.standings(this); if (!live()) return; }
+      if (this.round + 1 < this.options.rounds) { this.host?.stage(() => ({ t: 'standings', ...this.scene() })); await this.ui.standings(this); if (!live()) return; }
     }
     this.mode = 'title';
+    this.host?.stage(() => ({ t: 'results', ...this.scene() }));
     this.ui.results(this);
   }
 
+  /** What a guest's screen needs to draw the standings, the armoury or a turn. */
+  scene() { return { options: this.options, round: this.round, tanks: this.tanks.map(packTank) }; }
+
+  /** The whole battlefield, for guests at the start of a round and for anyone coming back partway through. */
+  field() {
+    return { t: 'round', ...this.scene(), seed: this.terrain.seed, theme: this.themeAt, wind: this.env.wind, ground: wholeGround(this.terrain) };
+  }
+
   async playRound(live) {
-    this.buildMap(Math.floor(Math.random() * 1e9));
+    this.buildMap(newSeed());
     this.world.clearTanks();
     this.world.setDots(this.world.trailDots, [], 1);
     this.env.gravity = this.options.gravity;
@@ -99,11 +126,13 @@ export class Game {
     this.env.wind = { x: Math.cos(a) * w, z: Math.sin(a) * w };
     const order = [...this.tanks].sort(() => Math.random() - 0.5);
     this.mode = 'overview';
+    if (this.host) { snapGround(this.terrain); this.host.emit(this.field()); }
     this.ui.round(this);
-    this.ui.say(`Round ${this.round + 1} of ${this.options.rounds}`);
+    this.tell(`Round ${this.round + 1} of ${this.options.rounds}`);
     await this.wait(2.6);
     for (const k of this.tanks) if (live() && k.driver === 'human' && k.stock.auto > 0 && Object.keys(GEAR).some(id => isShield(GEAR[id]) && k.stock[id] > 0)) {
-      const id = await this.ui.defend(this, k);
+      if (k.remote) this.tell(`${k.name} is choosing a shield`);
+      const id = await (k.remote ? this.host.defend(k) : this.ui.defend(this, k));
       if (!live()) return;
       if (id) this.useGear(k, id);
     }
@@ -118,7 +147,8 @@ export class Game {
     if (!live()) return;
     const winner = this.living()[0];
     if (winner) { winner.wins++; this.pay(winner, PAY.win); sound.win(); this.focus = winner; }
-    this.ui.say(winner ? `${winner.name} wins the round` : 'Nobody left standing');
+    this.host?.emit({ t: 'won', k: this.tanks.indexOf(winner) });
+    this.tell(winner ? `${winner.name} wins the round` : 'Nobody left standing');
     this.mode = 'watch';
     await this.wait(3.4);
     if (!live()) return;
@@ -127,7 +157,7 @@ export class Game {
       k.interest = Math.round(k.cash * this.options.interest);   // whatever you did not spend grows
       k.cash += k.interest;
     }
-    this.ui.say('');
+    this.tell('');
   }
 
   async takeTurn(k, live) {
@@ -136,13 +166,19 @@ export class Game {
     this.mode = 'aim';
     this.look.yaw = 0;
     this.ui.turn(this, k);
-    if (k.driver === 'human') {
-      this.ui.say(k.buried ? `${k.name}, you are buried. Clear the earth or dig out the hard way` : `${k.name}, your turn`);
+    this.host?.stage(() => ({ t: 'turn', k: this.tanks.indexOf(k), wind: this.env.wind, ...this.scene() }));
+    let person = k.driver === 'human';
+    if (person) {
+      this.tell(k.buried ? `${k.name}, you are buried. Clear the earth or dig out the hard way` : `${k.name}, your turn`);
       sound.clank();
-      await new Promise(go => { this.fireNow = go; });
+      if (k.remote) person = await this.host.decide(k);      // false: they are gone, so the computer steps in
+      else await new Promise(go => { this.fireNow = go; });
       this.fireNow = null;
-    } else {
-      this.ui.say(Math.random() < 0.3 ? `${k.name}: “${LINES[Math.floor(Math.random() * LINES.length)]}”` : `${k.name} is taking aim`);
+      if (!live()) return;
+    }
+    if (!person) {
+      this.glide = null;
+      this.tell(k.driver !== 'human' && Math.random() < 0.3 ? `${k.name}: “${LINES[Math.floor(Math.random() * LINES.length)]}”` : k.driver === 'human' ? `The computer is playing for ${k.name}` : `${k.name} is taking aim`);
       await this.wait(0.8);
       const plan = planTurn(k, this.tanks, this.env, this.terrain);
       for (const g of plan.gear) this.useGear(k, g);
@@ -161,27 +197,92 @@ export class Game {
       await this.wait(0.3);
     }
     if (!live()) return;
-    const weapon = WEAPONS[k.weapon];
-    this.ui.busy(this, k);
-    this.ui.say(k.driver === 'human' ? '' : `${k.name} fires: ${weapon.name}`);
-    this.fire(k, weapon);
-    await this.quiet();
+    const seed = newSeed();
+    this.tell(person ? '' : `${k.name} fires: ${WEAPONS[k.weapon].name}`);
+    this.host?.emit({ t: 'shoot', k: this.tanks.indexOf(k), tank: packTank(k), seed });
+    await this.shoot(k, seed);
+    this.sync();
     // A tank that is finished goes up, and can take others with it.
     for (let out; live() && (out = this.tanks.find(o => o.alive && o.hp <= 0));) {
-      out.alive = false;
-      const by = out.hurtBy;
+      const by = out.hurtBy, seed = newSeed();
       if (by && by !== out) { by.kills++; this.pay(by, PAY.kill); }
-      this.focus = { x: out.x, y: out.y, z: out.z };
-      this.mode = 'watch';
-      this.ui.say(by === out ? `${out.name} did that to themselves` : `${out.name} is out`);
-      await this.wait(0.7);
+      this.tell(by === out ? `${out.name} did that to themselves` : `${out.name} is out`);
+      this.host?.emit({ t: 'out', k: this.tanks.indexOf(out), by: this.tanks.indexOf(by || out), seed });
+      await this.demolish(out, by || out, seed, live);
       if (!live()) return;
-      this.world.wreck(out);
-      this.explode(out.x, out.y + 1.2, out.z, { r: 8, dmg: 28 }, by || out);
-      await this.quiet();
+      this.sync();
     }
     k.active = false;
     if (!(k.stock[k.weapon] > 0)) k.weapon = PLAIN;
+  }
+
+  /** Fire, and wait until everything has come to rest. */
+  async shoot(k, seed) {
+    this.luck = makeRng(seed);
+    this.lag = this.owed = 0;
+    this.ui.busy(this, k);
+    this.fire(k, WEAPONS[k.weapon]);
+    await this.quiet();
+  }
+
+  async demolish(out, by, seed, live) {
+    out.alive = false;
+    this.focus = { x: out.x, y: out.y, z: out.z };
+    this.mode = 'watch';
+    await this.wait(0.7);
+    if (!live()) return;
+    this.luck = makeRng(seed);
+    this.world.wreck(out);
+    this.explode(out.x, out.y + 1.2, out.z, { r: 8, dmg: 28 }, by);
+    await this.quiet();
+  }
+
+  // ---- online: guests play each shot themselves, then take the host's word for how it ended ----
+  sync() {
+    if (!this.host) return;
+    for (const k of this.living()) k.heat = 0;
+    this.host.emit({ t: 'state', tanks: this.tanks.map(packTank), ground: diffGround(this.terrain) });
+  }
+
+  /** Guest: take over the host's tanks, options and round number. */
+  adopt(m) {
+    this.options = cleanOptions(m.options);
+    this.round = Math.floor(+m.round) || 0;
+    this.takeTanks(m.tanks);
+  }
+
+  takeTanks(raw) {
+    const tanks = raw.slice(0, 8).map(cleanTank);
+    if (tanks.length !== this.tanks.length) this.tanks = tanks.map(() => ({}));
+    this.tanks.forEach((k, i) => Object.assign(k, tanks[i], { vy: 0, heat: 0, floating: false }));
+  }
+
+  /** Guest: a new round, or the current one after coming back. */
+  enterRound(m) {
+    this.reset();
+    this.adopt(m);
+    this.buildMap(Math.floor(+m.seed) || 1, Math.abs(Math.floor(+m.theme)) || 0);
+    applyGround(this.terrain, m.ground);
+    this.world.clearTanks();
+    this.world.setDots(this.world.trailDots, [], 1);
+    this.env = { wind: { x: +m.wind.x || 0, z: +m.wind.z || 0 }, gravity: this.options.gravity };
+    for (const k of this.tanks) {
+      k.active = false;
+      this.world.addTank(k);
+      this.world.clearScenery(k.x, k.z, 7);
+      if (!k.alive) this.world.wreck(k);
+    }
+    this.mode = 'overview';
+    this.ui.round(this);
+  }
+
+  /** Guest: how the host says things stand after a shot. */
+  settleTo(m) {
+    for (const b of this.bodies) this.world.removeShell(b.mesh);
+    this.bodies = []; this.flames = []; this.lead = this.trail = null;
+    this.takeTanks(m.tanks);
+    applyGround(this.terrain, m.ground);
+    for (const k of this.tanks) if (!k.alive && !this.world.tanks.get(k)?.dead) this.world.wreck(k);
   }
 
   living() { return this.tanks.filter(k => k.alive); }
@@ -223,7 +324,7 @@ export class Game {
       if (guide === 'ballistic') {
         const shot = solve(k, target, this.env, this.terrain, this.tanks, 0, [k.elevation]);
         if (shot && shot.miss < 6) { k.heading = this.flightYaw = shot.heading; k.power = shot.power; }
-        else k.power = 100 + Math.random() * (topPower(k) - 100);
+        else k.power = 100 + this.luck() * (topPower(k) - 100);
       } else homing = { id: guide, target };
     }
     const s = launch(k), d = direction(k.heading, k.elevation);
@@ -317,7 +418,7 @@ export class Game {
   /** A shell meets a raised shield. True when the shield dealt with it. */
   parry(b, k) {
     const g = GEAR[k.shieldType], w = b.weapon;
-    if (w.pierce || b.trigger || !(g.stop || g.bounce) || (!g.sure && Math.random() < 0.1)) return false;
+    if (w.pierce || b.trigger || !(g.stop || g.bounce) || (!g.sure && this.luck() < 0.1)) return false;
     this.focus = { x: k.x, y: k.y, z: k.z };
     this.world.tanks.get(k).dome.material.uniforms.hot.value = 1;
     sound.clank();
@@ -376,7 +477,7 @@ export class Game {
       if (hit !== 'ground' && kind === 'dig') return this.fizzle(b);      // Sandhogs dive under the tank instead
       sound.thud();
       for (let i = 0; i < w.heads; i++) {
-        const c = this.addBody(b, b.owner, w, { child: true, dead: false, digging: 0, way: (i / w.heads) * 6.283 + Math.random() });
+        const c = this.addBody(b, b.owner, w, { child: true, dead: false, digging: 0, way: (i / w.heads) * 6.283 + this.luck() });
         c.mesh.visible = false;
         if (!i) this.lead = c;
       }
@@ -398,15 +499,15 @@ export class Game {
       const deep = clamp((top - b.y) / 4, 0, 0.6), drops = Math.round(w.drops * (1 - deep));
       this.world.explosion(b.x, top, b.z, 5); sound.boom(6); this.world.clearScenery(b.x, b.z, 6);
       for (let i = 0; i < drops; i++) {
-        const a = Math.random() * 6.283, d = Math.random() * w.r;
-        this.flames.push({ x: b.x + Math.cos(a) * d, z: b.z + Math.sin(a) * d, vx: Math.cos(a) * d, vz: Math.sin(a) * d, life: 0, span: 3 + Math.random() * 2, owner: b.owner });
+        const a = this.luck() * 6.283, d = this.luck() * w.r;
+        this.flames.push({ x: b.x + Math.cos(a) * d, z: b.z + Math.sin(a) * d, vx: Math.cos(a) * d, vz: Math.sin(a) * d, life: 0, span: 3 + this.luck() * 2, owner: b.owner });
       }
     } else if (kind === 'funky') {
-      const blast = () => ({ r: w.burst, dmg: w.dmg, tint: `hsl(${Math.floor(Math.random() * 360)},95%,55%)` });
+      const blast = () => ({ r: w.burst, dmg: w.dmg, tint: `hsl(${Math.floor(this.luck() * 360)},95%,55%)` });
       this.explode(b.x, b.y, b.z, blast(), b.owner, top);
       this.focus.r = w.r * 0.5;
       for (let i = 1; i < w.bursts; i++) {
-        const a = Math.random() * 6.283, d = Math.sqrt(Math.random()) * (w.r - w.burst), x = b.x + Math.cos(a) * d, z = b.z + Math.sin(a) * d, y = t.heightAt(x, z);
+        const a = this.luck() * 6.283, d = Math.sqrt(this.luck()) * (w.r - w.burst), x = b.x + Math.cos(a) * d, z = b.z + Math.sin(a) * d, y = t.heightAt(x, z);
         if (y > 0) this.addBody({ x, y, z, vx: 0, vy: 1, vz: 0, age: 1 }, b.owner, w, { child: true, fuse: 0.12 + i * 0.13, blast: blast() }).mesh.visible = false;
       }
     } else if (kind === 'leap') {
@@ -457,7 +558,7 @@ export class Game {
     }
     if (b.digging > (hog ? w.reach / 16 + 0.4 : w.life)) { b.dead = true; return; }
     if (prey) b.way = Math.atan2(prey.x - b.x, prey.z - b.z) + Math.sin(b.digging * 9 + b.way) * 0.3;
-    else b.way += (Math.random() - 0.5) * 0.35;
+    else b.way += (this.luck() - 0.5) * 0.35;
     b.x += Math.sin(b.way) * 16 * STEP; b.z += Math.cos(b.way) * 16 * STEP;
     b.y = this.terrain.heightAt(b.x, b.z) - 2;
     if (b.y < -1.5) { b.dead = true; return; }
@@ -530,7 +631,8 @@ export class Game {
   /** Shields and batteries act now and are used up. Guidance, triggers and parachutes are switches. */
   useGear(k, id) {
     const g = GEAR[id];
-    if (!(k.stock[id] > 0)) return;
+    if (!g || !(k.stock[id] > 0)) return;
+    this.guest?.gear(id);
     if (g.guide) k.guide = k.guide === id ? null : id;
     else if (id === 'trigger') k.trigger = !k.trigger;
     else if (id === 'parachute') k.packed = !k.packed;
@@ -560,18 +662,35 @@ export class Game {
 
   // ---- per frame ----
   update(dt) {
-    for (const t of [...this.timers]) if ((t.s -= dt) <= 0) { this.timers.splice(this.timers.indexOf(t), 1); t.done(); }
-    this.tween?.(dt);
-
-    this.owed = (this.owed || 0) + dt;
-    for (; this.owed >= STEP; this.owed -= STEP) for (const b of [...this.bodies]) if (!b.dead) this.stepBody(b);
+    this.lag += dt;
+    for (; this.lag >= TICK; this.lag -= TICK) this.tick(TICK);
     for (const b of this.bodies) {
-      if (b.dead) { this.world.removeShell(b.mesh); continue; }
       b.mesh.position.set(b.x, b.y, b.z);
       if (b.rolling !== undefined) b.mesh.rotation.x += dt * 12;
       else this.world.point(b.mesh, b.vx, b.vy, b.vz);
       if (b.digging === undefined) this.world.soft(this.world.smoke, b.x, b.y, b.z, { size: [0.7, 2.6], span: 1.3, colour: ['#e8e4dc', '#b9b5ae'], alpha: 0.34 });
     }
+    if (this.glide && this.mode === 'aim') this.follow(dt);
+    this.drawAim();
+    this.moveCamera(dt);
+    this.world.update(dt, this.env.wind);
+  }
+
+  /** Ease a tank somebody else is aiming towards the last position they sent. */
+  follow(dt) {
+    const { k, to } = this.glide, f = 1 - Math.exp(-dt * 12);
+    for (const key of ['heading', 'hull']) k[key] = (k[key] + turnBetween(k[key], to[key]) * f + 360) % 360;
+    for (const key of ['elevation', 'x', 'z']) k[key] = lerp(k[key], to[key], f);
+  }
+
+  /** One step of the rules. */
+  tick(dt) {
+    for (const t of [...this.timers]) if ((t.s -= dt) <= 0) { this.timers.splice(this.timers.indexOf(t), 1); t.done(); }
+    this.tween?.(dt);
+
+    this.owed += dt;
+    for (; this.owed >= STEP; this.owed -= STEP) for (const b of [...this.bodies]) if (!b.dead) this.stepBody(b);
+    for (const b of this.bodies) if (b.dead) this.world.removeShell(b.mesh);
     this.bodies = this.bodies.filter(b => !b.dead);
     if (!this.bodies.includes(this.lead)) this.lead = this.bodies[0] || null;
     this.burn(dt);
@@ -591,9 +710,6 @@ export class Game {
         w.done();
       }
     }
-    this.drawAim();
-    this.moveCamera(dt);
-    this.world.update(dt, this.env.wind);
   }
 
   burn(dt) {
@@ -640,7 +756,7 @@ export class Game {
   drawAim() {
     const w = this.world, k = this.active, guide = this.options?.guide;
     if (this.mode === 'title') w.trailDots.count = 0;
-    if (this.mode !== 'aim' || k?.driver !== 'human' || guide === 'off') { w.aimDots.count = 0; this.aimKey = ''; return; }
+    if (this.mode !== 'aim' || !this.mine(k) || guide === 'off') { w.aimDots.count = 0; this.aimKey = ''; return; }
     const key = [k.heading, k.elevation, k.power, k.x, k.y, k.z].join();
     if (key === this.aimKey) return;
     this.aimKey = key;

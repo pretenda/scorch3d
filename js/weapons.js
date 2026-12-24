@@ -80,3 +80,16 @@ export function addStock(stock, id, packs = 1) {
   const item = WEAPONS[id] || GEAR[id], units = item.units || 1;
   stock[id] = Math.min(MOST * units, (stock[id] || 0) + packs * item.pack * units);
 }
+
+/** What one press of Buy or Sell would do for this tank. */
+export function deal(me, id, options, roundsLeft) {
+  const w = WEAPONS[id] || GEAR[id], have = me.stock[id] || 0, unit = w.units || 1, lot = Math.min(have, w.pack * unit), price = priceOf(w, roundsLeft);
+  return { have, price, lot, back: Math.round(price * RESALE * lot / (w.pack * unit)),
+    canBuy: onSale(w, options) && have < (w.perRound ? 1 : MOST * unit) && me.cash >= price, canSell: lot > 0 && have !== Infinity };
+}
+export function trade(me, id, buying, options, roundsLeft) {
+  if (!Object.hasOwn(WEAPONS, id) && !Object.hasOwn(GEAR, id)) return;
+  const d = deal(me, id, options, roundsLeft);
+  if (buying && d.canBuy) { me.cash -= d.price; addStock(me.stock, id); }
+  if (!buying && d.canSell) { me.cash += d.back; me.stock[id] -= d.lot; }
+}

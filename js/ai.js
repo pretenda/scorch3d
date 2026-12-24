@@ -39,7 +39,7 @@ export function solve(me, target, env, terrain, tanks, blast = 7, angles = [45, 
 }
 
 export function planTurn(me, tanks, env, terrain) {
-  const skill = DRIVERS[me.driver].skill, foes = tanks.filter(k => k.alive && k !== me);
+  const skill = DRIVERS[me.driver].skill ?? DRIVERS.gunner.skill, foes = tanks.filter(k => k.alive && k !== me);
   const dist = k => Math.hypot(k.x - me.x, k.z - me.z);
   const gear = Array(Math.min(me.stock.battery || 0, me.hp < 65 ? Math.floor((100 - me.hp) / 10) : 0)).fill('battery');
   const cover = me.shield <= 0 && Object.keys(GEAR).filter(g => isShield(GEAR[g]) && me.stock[g] > 0).pop();
