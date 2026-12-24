@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scorch3D</title>
+<meta name="claude:search" content="Scorch3D is a turn-based 3D tank artillery game for one to eight people sharing a computer, with computer players to fill the gaps. Set heading, angle and power, allow for wind, and shell rival tanks on a small island whose ground craters, slumps, burns and buries. Money you save earns interest, and an armoury opens before every round.">
+<meta name="description" content="A turn-based 3D tank artillery game with destructible ground. One to eight people on one computer.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%2323301f'/><path d='M4 11h7a5 5 0 0 0 10 0h7v14H4z' fill='%23ff5a2e'/></svg>">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&family=Saira:wght@450;600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="view" aria-label="Battlefield"></canvas>
+<div id="tags"></div>
+
+<div id="hud" hidden>
+  <div id="top">
+    <div id="scores"></div>
+    <div id="wind" title="Wind, as seen from the camera"><svg viewBox="-20 -20 40 40" width="42" height="42" aria-hidden="true"><g id="arrow"><path d="M0-16 8-3H3V15H-3V-3H-8Z"/></g></svg><span><b id="windv">0</b>wind</span></div>
+    <div id="tools"><button id="overview" title="See the whole island (V)">Map view</button><button id="menu" title="Pause (Esc)">Menu</button></div>
+  </div>
+  <p id="say" role="status"></p>
+  <div id="deck">
+    <canvas id="mini" width="160" height="160" aria-label="Map from above. Click to point the gun."></canvas>
+    <div id="aim">
+      <label><span>Heading</span><button data-nudge="heading,-1" aria-label="Turn left">◀</button><input id="heading" type="range" min="0" max="359.5" step="0.5"><button data-nudge="heading,1" aria-label="Turn right">▶</button><output id="headingv"></output></label>
+      <label><span>Angle</span><button data-nudge="elevation,-1" aria-label="Lower the gun">◀</button><input id="elevation" type="range" min="-10" max="90" step="0.5"><button data-nudge="elevation,1" aria-label="Raise the gun">▶</button><output id="elevationv"></output></label>
+      <label><span>Power</span><button data-nudge="power,-1" aria-label="Less power">◀</button><input id="power" type="range" min="50" max="1000" step="1"><button data-nudge="power,1" aria-label="More power">▶</button><output id="powerv"></output></label>
+    </div>
+    <div id="drive" hidden>
+      <p>Fuel <b id="fuelv"></b></p>
+      <button data-drive="0,1" class="fwd">Forward</button><button data-drive="-1,0">Left</button><button data-drive="0,-1">Back</button><button data-drive="1,0">Right</button>
+    </div>
+    <div id="arms"><div id="weapons"></div><div id="gear"></div></div>
+    <button id="fire">Fire</button>
+  </div>
+</div>
+
+<main id="panel"></main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
