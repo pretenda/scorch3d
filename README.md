@@ -55,10 +55,10 @@ To test against a local matching server, run `npx peerjs --port 9000` and set
 
 ## Weapons and accessories
 
-The 33 weapons and 15 accessories use the names, prices, bundle sizes, blast radii and arms levels
+The 32 weapons and 15 accessories use the names, prices, bundle sizes, blast radii and arms levels
 listed in the manual of the original Scorched Earth 1.5. The manual has no figures for damage,
 shield strength, tunnelling warhead counts or money earned, so those are this game's own; they are
-marked `(ours)` in `js/weapons.js`. One original pixel is `PX` (0.44) metres here. As in the
-original, items with no effect (the Earth Disrupter) are only on sale if "Useless items" is on.
+marked `(ours)` in `js/weapons.js`. One original pixel is `PX` (0.44) metres here. The original's Earth
+Disrupter is left out, because ground here never hangs in the air for it to bring down.
 
 Three.js r186 is in `vendor/` under the MIT licence. PeerJS 1.5.5 is there too, also MIT.

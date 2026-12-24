@@ -34,14 +34,13 @@ const SETTINGS = {
   wind: ['Wind', [[0, 'Calm'], [4, 'Breezy'], [8, 'Strong'], [13, 'Gale']]],
   gravity: ['Gravity', [[0.6, 'Low'], [1, 'Normal'], [1.5, 'Heavy']]],
   arms: ['Arms level', [[0, '0, basics only'], [1, '1'], [2, '2'], [3, '3'], [4, '4, everything']]],
-  useless: ['Useless items', [[false, 'Hidden'], [true, 'On sale']]],
   guide: ['Aiming dots', [['off', 'None'], ['short', 'Short'], ['full', 'Full arc']]],
 };
 const NAMES = ['Player 1', 'Brannock', 'Odile', 'Vasko', 'Hettie', 'Quill', 'Marrow', 'Tamsin'];
 const fresh = (i, driver) => ({ name: NAMES[i], driver, colour: PAINT[i] });
 const options = {
   players: [fresh(0, 'human'), fresh(1, 'rookie'), fresh(2, 'gunner'), fresh(3, 'marksman')],
-  rounds: 5, cash: 10000, interest: 0.05, wind: 8, gravity: 1, arms: 4, useless: false, guide: 'short', ...store.get('options'),
+  rounds: 5, cash: 10000, interest: 0.05, wind: 8, gravity: 1, arms: 4, guide: 'short', ...store.get('options'),
 };
 while (options.players.length < 2) options.players.push(fresh(options.players.length, 'gunner'));   // a host may have saved only themselves
 let settingsOpen = false;               // phones fold the match settings away
