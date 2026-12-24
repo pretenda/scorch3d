@@ -116,7 +116,7 @@ export class Game {
     this.env.gravity = this.options.gravity;
     const spots = this.terrain.spawnPoints(this.tanks.length, this.rng).sort(() => Math.random() - 0.5);
     this.tanks.forEach((k, i) => {
-      Object.assign(k, { x: spots[i].x, z: spots[i].z, hp: 100, alive: true, shield: 0, shieldType: null, guide: null, trigger: false, packed: false, cells: 0, buried: false, vy: 0, heat: 0,
+      Object.assign(k, { x: spots[i].x, z: spots[i].z, hp: 100, alive: true, shield: 0, shieldType: null, guide: null, mark: null, trigger: false, packed: false, cells: 0, buried: false, vy: 0, heat: 0,
         floating: false, active: false, elevation: 45, power: 500, weapon: PLAIN, grudge: null, tries: 0, last: null, hurtBy: null });
       k.y = this.terrain.heightAt(k.x, k.z);
       k.heading = k.hull = Math.round(headingTo(k, { x: 0, z: 0 }));
@@ -317,11 +317,12 @@ export class Game {
     if (kind === 'plasma') return this.plasma(k, weapon, cells);
 
     const guide = k.guide;
-    k.guide = null;                    // the guidance slot empties after every shot
+    const mark = k.mark;
+    k.guide = k.mark = null;           // the guidance slot empties after every shot
     let homing = null;
     if (guide && !UNGUIDED.has(kind) && k.stock[guide] > 0) {
       k.stock[guide]--;
-      const target = this.aimedAt(k);
+      const target = guide === 'lazyboy' && mark ? { ...mark, y: this.terrain.heightAt(mark.x, mark.z), spot: true } : this.aimedAt(k);
       if (guide === 'ballistic') {
         const shot = solve(k, target, this.env, this.terrain, this.tanks, 0, [k.elevation]);
         if (shot && shot.miss < 6) { k.heading = this.flightYaw = shot.heading; k.power = shot.power; }
@@ -404,6 +405,7 @@ export class Game {
       return;
     }
     const t = g.target;
+    if (t?.spot) { if (b.vy < 0 || g.on) { g.on = true; this.steer(b, t); } return; }
     if (!t?.alive) return;
     const above = b.y - t.y - 1.6, gap = flat(b, t), v = Math.max(40, Math.hypot(b.vx, b.vy, b.vz));
     if (g.id === 'horz') {
@@ -415,6 +417,15 @@ export class Game {
       g.was = gap;
       if (g.on) { b.vx = (t.x - b.x) * 6; b.vz = (t.z - b.z) * 6; b.vy = -v; }
     } else if (b.vy < 0 || g.on) { g.on = true; toward(t, v); }
+  }
+
+  /** Lazy Boy: fly to a spot on the ground, climbing over any hill in between. */
+  steer(b, t) {
+    const gap = flat(b, t), v = Math.max(45, Math.hypot(b.vx, b.vy, b.vz)), down = t.y - 2 - b.y;      // aim a little under the surface, to be sure of hitting it
+    let clear = true;
+    for (let s = 2; s < gap - 6 && clear; s += 2) clear = this.terrain.heightAt(lerp(b.x, t.x, s / gap), lerp(b.z, t.z, s / gap)) + 1.5 < b.y + down * s / gap;
+    const out = gap || 1, dy = clear ? down : gap * 1.2, d = Math.hypot(gap, dy) || 1, f = clear ? 1 : 0.12;      // straight in, or pulling up
+    b.vx = lerp(b.vx, (t.x - b.x) / out * gap / d * v, f); b.vz = lerp(b.vz, (t.z - b.z) / out * gap / d * v, f); b.vy = lerp(b.vy, dy / d * v, f);
   }
 
   /** A shell meets a raised shield. True when the shield dealt with it. */
@@ -638,7 +649,7 @@ export class Game {
     const g = GEAR[id];
     if (!g || !(k.stock[id] > 0)) return;
     this.guest?.gear(id);
-    if (g.guide) k.guide = k.guide === id ? null : id;
+    if (g.guide) { k.guide = k.guide === id ? null : id; k.mark = null; }
     else if (id === 'trigger') k.trigger = !k.trigger;
     else if (id === 'parachute') k.packed = !k.packed;
     else if (id === 'battery') { if (k.hp >= 100) return; k.hp = Math.min(100, k.hp + 10); k.stock[id]--; }
@@ -677,6 +688,7 @@ export class Game {
     }
     if (this.trailKept && this.trail) this.world.setTrail(this.trail, this.active.colour);
     this.world.setFuel(this.fuel);
+    this.world.setMark(this.mode === 'aim' && this.mine(this.active) ? this.active.mark : null);
     if (this.glide && this.mode === 'aim') this.follow(dt);
     this.drawAim();
     this.moveCamera(dt);

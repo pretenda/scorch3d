@@ -1,11 +1,11 @@
 // Page glue: panels, controls, name tags, minimap, and the frame loop.
 import { Game, HALF } from './game.js';
-import { WEAPONS, GEAR, PLAIN, deal, trade, isShield, onSale } from './weapons.js';
+import { WEAPONS, GEAR, UNGUIDED, PLAIN, deal, trade, isShield, onSale } from './weapons.js';
 import { DRIVERS } from './ai.js';
 import { PAINT } from './world.js';
 import { topPower } from './ballistics.js';
 import { N } from './terrain.js';
-import { clamp, headingTo, DEG } from './util.js';
+import { clamp, headingTo, turnBetween, DEG } from './util.js';
 import { sound } from './audio.js';
 import { Host, Guest } from './online.js';
 import { cleanCode, CODE_LENGTH } from './net.js';
@@ -243,7 +243,8 @@ const ui = game.ui = {
     $('tags').innerHTML = game.tanks.map((k, i) => `<button class="tag" data-k="${i}" title="Point at ${esc(k.name)}"><span>${esc(k.name)}</span><i><b style="background:${esc(k.colour)}"></b></i></button>`).join('');
     $('tags').querySelectorAll('.tag').forEach(t => t.onclick = () => {
       const me = game.active, k = game.tanks[t.dataset.k];
-      if (aiming() && k !== me) { game.look.yaw = 0; setAim('heading', headingTo(me, k)); }
+      if (picking() && k !== me) setMark({ x: k.x, z: k.z });
+      else if (aiming() && k !== me) { game.look.yaw = 0; setAim('heading', headingTo(me, k)); }
       t.blur();
     });
     miniBase = null;
@@ -354,7 +355,11 @@ function arms() {
   $('gear').querySelectorAll('button').forEach(b => b.onclick = () => {
     if (!aiming()) return;
     if (b.dataset.g === 'cells') me.cells = charge(me) >= Math.min(9, me.stock.battery || 0) ? 0 : charge(me) + 1;
-    else if (b.dataset.g === 'fuel') driving = !driving; else game.useGear(me, b.dataset.g);
+    else if (b.dataset.g === 'fuel') driving = !driving; else {
+      const was = me.guide;
+      game.useGear(me, b.dataset.g);
+      if (picking()) askMark(); else if (was === 'lazyboy' && me.guide !== was) endMark();
+    }
     sync(); arms();
   });
 }
@@ -378,8 +383,33 @@ function sync() {
 for (const key of Object.keys(LIMITS)) $(key).oninput = e => aiming() ? setAim(key, +e.target.value) : sync();
 
 // ---- fire, buttons ----
-function fire() { if (aiming()) { sound.start(); game.bird = false; labelBird(); game.fireNow(); } }
+function fire() {
+  if (picking() && !game.active.mark && !unguided()) return askMark();
+  if (aiming()) { sound.start(); if (game.active.mark) game.look.yaw = 0; game.bird = false; labelBird(); game.fireNow(); }
+}
 const labelBird = () => { $('overview').textContent = game.bird ? 'Tank view' : 'Map view'; };
+
+// Lazy Boy goes wherever you click: on the island, on the small map, or on a rival's name.
+const picking = () => aiming() && game.active.guide === 'lazyboy';
+const touch = matchMedia('(pointer:coarse)');
+const unguided = () => UNGUIDED.has(WEAPONS[game.active.weapon].kind);
+function askMark() {
+  if (unguided()) return ui.say(`Lazy Boy does not work with ${WEAPONS[game.active.weapon].name}`);
+  driving = false; game.bird = true; labelBird();
+  ui.say(`${touch.matches ? 'Tap' : 'Click'} where you want the shot to go`);
+}
+function endMark() { game.bird = false; labelBird(); ui.say(`${game.active.name}, your turn`); }
+function setMark(at) {
+  const me = game.active;
+  if (!at || game.terrain.heightAt(at.x, at.z) < 0.3) return ui.say('That is out at sea. Pick a spot on the island');
+  if (unguided()) return askMark();
+  const was = me.heading;
+  me.mark = { x: at.x, z: at.z };
+  setAim('heading', headingTo(me, at));
+  if (game.bird) game.look.yaw += turnBetween(me.heading, was);      // the map turns with the gun; hold it still
+  sound.tick();
+  ui.say(`Locked on. Fire when ready, or ${touch.matches ? 'tap' : 'click'} somewhere else`);
+}
 const toggleBird = () => { game.bird = !game.bird; labelBird(); };
 $('fire').onclick = fire;
 $('overview').onclick = e => { toggleBird(); e.currentTarget.blur(); };
@@ -433,10 +463,13 @@ function holdControls(dt) {
 const touches = new Map();
 let pinch = 0;
 const view = $('view');
-view.onpointerdown = e => { touches.set(e.pointerId, e); view.setPointerCapture(e.pointerId); };
+let tap = null;                        // where a press began, until it turns into a drag
+view.onpointerdown = e => { tap = touches.size ? null : { x: e.clientX, y: e.clientY }; touches.set(e.pointerId, e); view.setPointerCapture(e.pointerId); };
 view.onpointermove = e => {
   const was = touches.get(e.pointerId);
   if (!was) return;
+  if (tap && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) < 8) return;
+  tap = null;
   touches.set(e.pointerId, e);
   if (touches.size === 2) {
     const [a, b] = [...touches.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
@@ -447,7 +480,11 @@ view.onpointermove = e => {
   game.look.yaw += (e.clientX - was.clientX) * 0.3;
   game.look.pitch = clamp(game.look.pitch + (e.clientY - was.clientY) * 0.005, 0.05, 1.45);
 };
-view.onpointerup = view.onpointercancel = e => { touches.delete(e.pointerId); pinch = 0; };
+view.onpointerup = view.onpointercancel = e => {
+  touches.delete(e.pointerId); pinch = 0;
+  if (tap && e.type === 'pointerup' && picking()) setMark(game.world.pick(e.clientX, e.clientY));
+  tap = null;
+};
 view.addEventListener('wheel', e => { e.preventDefault(); game.look.dist = clamp(game.look.dist * (1 + clamp(e.deltaY, -100, 100) * 0.0015), 9, 150); }, { passive: false });
 
 // ---- minimap ----
@@ -476,6 +513,9 @@ function drawMini(dt) {
     mini.strokeStyle = '#fff'; mini.lineWidth = 1.5; mini.setLineDash([4, 3]);
     mini.beginPath(); mini.moveTo(at(me.x), at(me.z)); mini.lineTo(at(me.x) + Math.sin(a) * 230, at(me.z) - Math.cos(a) * 230); mini.stroke();
     mini.setLineDash([]);
+    if (me.mark) {
+      mini.strokeStyle = '#ff5a2e'; mini.lineWidth = 3; mini.beginPath(); mini.arc(at(me.mark.x), at(me.mark.z), 6, 0, 7); mini.stroke(); mini.strokeStyle = '#fff';
+    }
     if (me.last) {
       const x = at(me.last[0]), z = at(me.last[2]);
       mini.lineWidth = 2; mini.beginPath(); mini.moveTo(x - 4, z - 4); mini.lineTo(x + 4, z + 4); mini.moveTo(x + 4, z - 4); mini.lineTo(x - 4, z + 4); mini.stroke();
@@ -490,7 +530,8 @@ let miniImage = null;
 $('mini').onclick = e => {
   if (!aiming()) return;
   const r = e.target.getBoundingClientRect(), f = HALF * 2;
-  setAim('heading', headingTo(game.active, { x: (e.clientX - r.left) / r.width * f - HALF, z: (e.clientY - r.top) / r.height * f - HALF }));
+  const at = { x: (e.clientX - r.left) / r.width * f - HALF, z: (e.clientY - r.top) / r.height * f - HALF };
+  if (picking()) setMark(at); else setAim('heading', headingTo(game.active, at));
 };
 
 // ---- name tags, scores, wind ----

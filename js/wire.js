@@ -15,7 +15,7 @@ const LIMITS = {
   heading: [0, 360], hull: [0, 360], elevation: [-30, 90], power: [50, 1000],
 };
 const FLAGS = ['alive', 'trigger', 'packed', 'buried', 'active', 'stocked', 'remote'];
-const WORDS = ['name', 'driver', 'colour', 'weapon', 'shieldType', 'guide', 'last'];
+const WORDS = ['name', 'driver', 'colour', 'weapon', 'shieldType', 'guide', 'mark', 'last'];
 
 export function packTank(k) {
   const out = { stock: { ...k.stock, [PLAIN]: 1 } };
@@ -23,12 +23,15 @@ export function packTank(k) {
   return out;
 }
 
+const cleanMark = m => (Number.isFinite(m?.x) && Number.isFinite(m?.z) ? { x: num(m.x, -120, 120), z: num(m.z, -120, 120) } : null);
+
 export function cleanTank(raw) {
   const k = { stock: {} };
   for (const [f, lim] of Object.entries(LIMITS)) k[f] = num(raw?.[f], ...lim);
   for (const f of FLAGS) k[f] = !!raw?.[f];
   k.name = cleanName(raw?.name) || 'Tank'; k.driver = own(DRIVERS, raw?.driver) || 'gunner'; k.colour = cleanColour(raw?.colour);
   k.weapon = own(WEAPONS, raw?.weapon) || PLAIN; k.shieldType = own(GEAR, raw?.shieldType); k.guide = own(GEAR, raw?.guide);
+  k.mark = cleanMark(raw?.mark);
   k.last = Array.isArray(raw?.last) && raw.last.length === 3 ? raw.last.map(v => num(v)) : null;
   for (const id of [...Object.keys(WEAPONS), ...Object.keys(GEAR)]) if (raw?.stock?.[id] > 0) k.stock[id] = num(raw.stock[id], 0, 1000);
   k.stock[PLAIN] = Infinity;
@@ -42,7 +45,7 @@ export function cleanOptions(o) {
 
 /** Where somebody is aiming. Sent many times a turn, so only what changes. */
 export const packAim = k => ({ heading: k.heading, hull: k.hull, elevation: k.elevation, power: k.power, x: k.x, z: k.z, weapon: k.weapon, cells: k.cells, fuel: k.stock.fuel || 0,
-  hp: k.hp, shield: k.shield, shieldType: k.shieldType });
+  hp: k.hp, shield: k.shield, shieldType: k.shieldType, mark: k.mark || null });
 
 // ---- the ground ----
 // Heights go as whole steps of 1/128 m and scorching as 0 to 255. Both sides keep the last copy they

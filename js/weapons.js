@@ -58,7 +58,7 @@ export const GEAR = {
   ballistic:  { name: 'Ballistic Guidance', arms: 2, price: 10000, pack: 2, guide: true, about: 'Works out heading and power for your angle, wind included. If there is no answer, the power is random.' },
   horz:       { name: 'Horz Guidance', arms: 1, price: 15000, pack: 5, guide: true, about: 'Flies level at your target as soon as the shell is at its height.' },
   vert:       { name: 'Vert Guidance', arms: 1, price: 20000, pack: 5, guide: true, about: 'Drops straight down once the shell is over your target.' },
-  lazyboy:    { name: 'Lazy Boy', arms: 3, price: 20000, pack: 2, guide: true, about: 'Homes in on your target. Another tank in the way sets it off early.' },
+  lazyboy:    { name: 'Lazy Boy', arms: 3, price: 20000, pack: 2, guide: true, about: 'Click where you want the shot to go, and it flies there over any hills. A tank in the way sets it off early.' },
   parachute:  { name: 'Parachute', arms: 2, price: 10000, pack: 8, about: 'Opens by itself when a fall would do more than 5 damage.' },
   battery:    { name: 'Battery', arms: 2, price: 5000, pack: 10, about: 'Restores 10 health, and with it your top power. Also feeds energy weapons.' },
   mag:        { name: 'Mag Deflector', arms: 2, price: 10000, pack: 2, absorb: 60, push: true, about: 'Pushes shells coming from above upward. Fast ones get through.' },

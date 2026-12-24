@@ -539,6 +539,19 @@ export class World {
     this.scene.add(m); this.beams.push({ m, t: 0 });
   }
 
+  /** The spot a Lazy Boy is set to hit: a ring on the ground and a post you can see from afar. */
+  setMark(at) {
+    if (!this.mark) {
+      const mat = o => new THREE.MeshBasicMaterial({ color: '#ff5a2e', transparent: true, opacity: o, toneMapped: false, fog: false, depthTest: false, side: THREE.DoubleSide });
+      this.mark = new THREE.Group();
+      this.mark.add(new THREE.Mesh(new THREE.RingGeometry(2.6, 3.4, 40).rotateX(-Math.PI / 2), mat(0.95)), new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 26, 8).translate(0, 13, 0), mat(0.6)), new THREE.Mesh(new THREE.CircleGeometry(0.8, 20).rotateX(-Math.PI / 2), mat(0.95)));
+      this.mark.renderOrder = 5;
+      this.scene.add(this.mark);
+    }
+    this.mark.visible = !!at;
+    if (at) { this.mark.position.set(at.x, this.terrain.heightAt(at.x, at.z) + 0.4, at.z); this.mark.children[0].scale.setScalar(1 + Math.sin(this.time * 5) * 0.12); }
+  }
+
   // ---- burning liquid ----
   makeFuel() {
     const g = new THREE.BufferGeometry(), pos = this.ground.geometry.attributes.position.array.slice();
@@ -784,6 +797,17 @@ export class World {
   }
 
   render() { this.renderer.render(this.scene, this.camera); }
+
+  /** Where on the island a screen position points, or null for sea and sky. */
+  pick(px, py) {
+    const o = this.camera.position, d = new THREE.Vector3(px / innerWidth * 2 - 1, 1 - py / innerHeight * 2, 0.5).unproject(this.camera).sub(o).normalize();
+    for (let s = 1; s < 900; s += 0.5) {
+      const x = o.x + d.x * s, y = o.y + d.y * s, z = o.z + d.z * s;
+      if (this.terrain.inside(x, z) && y <= this.terrain.heightAt(x, z) && y > 0.3) return { x, z };
+      if (y <= 0) return null;
+    }
+    return null;
+  }
 
   /** World position to screen pixels, or null when behind the camera. */
   project(x, y, z) {
