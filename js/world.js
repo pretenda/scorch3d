@@ -51,6 +51,7 @@ export class World {
     this.makeScenery();
     this.makeSmoke();
     this.makeAim();
+    this.makeFuel();
     this.resize();
   }
 
@@ -380,14 +381,15 @@ export class World {
       const m = new THREE.Points(g, new THREE.ShaderMaterial({
         transparent: true, depthWrite: false, blending, uniforms: { map: { value: map }, scale: { value: 1 } },
         vertexShader: 'attribute vec4 tone; attribute vec2 look; uniform float scale; varying vec4 c; varying float r; void main(){ c = tone; r = look.y; vec4 m = modelViewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * m; gl_PointSize = min(look.x * scale / max(1., -m.z), 1000.); }',
-        fragmentShader: `uniform sampler2D map; varying vec4 c; varying float r; void main(){ vec2 p = gl_PointCoord - .5; float s = sin(r), k = cos(r); float a = texture2D(map, clamp(mat2(k, -s, s, k) * p + .5, 0., 1.)).a * smoothstep(.5, .3, length(p)); gl_FragColor = vec4(c.rgb, c.a * a);
+        fragmentShader: `uniform sampler2D map; varying vec4 c; varying float r; void main(){ vec2 p = gl_PointCoord - .5; float s = sin(r), k = cos(r); float a = texture2D(map, clamp(mat2(k, -s, s, k) * p + .5, 0., 1.)).a * smoothstep(.5, .3, length(p));
+          if (r > 50.) { float up = .5 - p.y, w = .3 * smoothstep(0., .22, up) * pow(1. - up, .8), x = p.x + sin(up * 5. + r * 9.) * .13 * up; a = smoothstep(w, w * .15, abs(x)) * (1. - up * .7); } gl_FragColor = vec4(c.rgb, c.a * a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }` }));
       m.frustumCulled = false; this.scene.add(m);
       return { mesh: m, list: [], max: n };
     };
-    this.smoke = make(1600, THREE.NormalBlending);
+    this.smoke = make(2400, THREE.NormalBlending);
     this.fire = make(1000, THREE.AdditiveBlending);
     this.fire.mesh.renderOrder = 2; this.smoke.mesh.renderOrder = 1;
     this.chips = [];
@@ -396,18 +398,20 @@ export class World {
     this.scene.add(this.chipMesh);
   }
 
-  /** One soft particle. size and colour run from the first value to the second over its life. */
+  /** One soft particle, or a tongue of flame. size and colour run from the first value to the second over its life. */
   soft(sys, x, y, z, o) {
     if (sys.list.length >= sys.max) sys.list.shift();
     const shade = 0.6 + Math.random() * 0.6;      // uneven tones give the clouds some body
     sys.list.push({ x, y, z, vx: o.vx || 0, vy: o.vy || 0, vz: o.vz || 0, drag: o.drag ?? 1.5, rise: o.rise || 0, t: -(o.delay || 0), span: o.span, s0: o.size[0], s1: o.size[1],
-      c0: new THREE.Color(o.colour[0]).multiplyScalar(shade), c1: new THREE.Color(o.colour[1] || o.colour[0]).multiplyScalar(shade), glow: o.glow || 1, a: o.alpha ?? 1, r: Math.random() * 6.28, spin: (Math.random() - 0.5) * 0.8 });
+      c0: new THREE.Color(o.colour[0]).multiplyScalar(shade), c1: new THREE.Color(o.colour[1] || o.colour[0]).multiplyScalar(shade), glow: o.glow || 1, fade: o.fade ?? 1.2, a: o.alpha ?? 1, r: Math.random() * 6.28 + (o.tongue ? 60 : 0), spin: o.tongue ? 0 : (Math.random() - 0.5) * 0.8 });
   }
 
   chip(x, y, z, speed, size, colour) {
     if (this.chips.length >= 500) this.chips.shift();
     const a = Math.random() * 6.283, e = 0.5 + Math.random();
-    this.chips.push({ x, y, z, vx: Math.cos(a) * speed * Math.random(), vy: speed * e, vz: Math.sin(a) * speed * Math.random(), size, t: 0, span: 2 + Math.random() * 1.6, spin: Math.random() * 9, c: new THREE.Color(colour) });
+    const c = { x, y, z, vx: Math.cos(a) * speed * Math.random(), vy: speed * e, vz: Math.sin(a) * speed * Math.random(), size, t: 0, span: 2 + Math.random() * 1.6, spin: Math.random() * 9, c: new THREE.Color(colour) };
+    this.chips.push(c);
+    return c;
   }
 
   explosion(x, y, z, r, tint) {
@@ -418,12 +422,12 @@ export class World {
     this.flash.intensity = (tint ? 90 : 380) * r;
     this.shake = Math.min(4.5, this.shake + r * 0.11);
     if (big) this.glare = Math.min(3, this.glare + r / 14);
-    this.soft(this.fire, x, y + 1, z, { size: [r * 3.4, r * 4.6], span: 0.16 * T, colour: [tint || '#fff3d0'], glow: tint ? 1 : 5 });
-    for (let i = 0; i < 22 + r * 1.6; i++) {
+    this.soft(this.fire, x, y + 1, z, { size: big ? [r * 2.2, r * 3] : [r * 3.4, r * 4.6], span: 0.16 * T, colour: [tint || '#fff3d0'], glow: tint ? 1 : 5 });
+    for (let i = 0; i < (big ? 14 : 22 + r * 1.6); i++) {
       const [a, b, c] = ball(), v = r * (1.2 + R() * 2.2) / T;
       this.soft(this.fire, x + a * r * 0.2, y + b * r * 0.2, z + c * r * 0.2, { vx: a * v, vy: b * v * 1.1, vz: c * v, drag: 3.2, rise: 3, size: [r * 0.6, r * (0.8 + R() * 0.5)], span: (0.35 + R() * 0.55) * T, colour: tint ? [tint, tint] : ['#ffd27a', '#d8330a'], glow: tint ? 0.8 : 2.4, alpha: tint ? 0.6 : 0.85 });
     }
-    for (let i = 0; i < 20 + r * 1.5; i++) {
+    for (let i = 0; i < (big ? 0 : 20 + r * 1.5); i++) {
       const [a, b, c] = ball(), v = r * (0.8 + R() * 1.5) / T;
       this.soft(this.smoke, x + a * r * 0.3, y + b * r * 0.4, z + c * r * 0.3, { delay: 0.12 + R() * 0.2, vx: a * v, vy: b * v, vz: c * v, drag: 2, rise: 2 + R() * 3, size: [r * 0.7, r * (1.3 + R() * 0.9)], span: (1.6 + R() * 2.2) * T, colour: ['#2a211b', '#6f675f'], alpha: 0.62 });
     }
@@ -433,21 +437,53 @@ export class World {
     }
     for (let i = 0; i < 18 + r * 3; i++) this.chip(x, y + 1, z, r * 1.5 + 9, 0.12 + R() * 0.03 * r, soil[i % 2]);
     if (!big) return;
-    // the tall ones get a stem, a rolling cap and a ground ring
-    const top = r * 2.5;
-    for (let i = 0; i < 70; i++) {
-      const a = R() * 6.283, h = R(), d = r * (0.16 + 0.12 * R());
-      const o = { delay: 0.25 + h * 1.1, vx: Math.cos(a), vy: top * 0.42, vz: Math.sin(a), drag: 0.55, size: [r * 0.5, r * 0.85], span: 3.2 + R() * 1.5 };
-      this.soft(this.smoke, x + Math.cos(a) * d, y + h * top * 0.35, z + Math.sin(a) * d, { ...o, colour: ['#4a372a', '#8d8177'], alpha: 0.7 });
-    }
-    for (let i = 0; i < 100; i++) {
-      const a = R() * 6.283, o = { delay: 0.35 + R() * 0.5, vx: Math.cos(a) * r * (0.45 + R() * 0.5), vy: top * 0.78 + R() * r * 0.3, vz: Math.sin(a) * r * (0.45 + R() * 0.5), drag: 0.85, size: [r * 0.6, r * 1.5] };
-      this.soft(this.smoke, x, y + r * 0.4, z, { ...o, span: 3.8 + R() * 2, colour: ['#5a4030', '#b3a79b'], alpha: 0.72 });
-      if (i % 2) this.soft(this.fire, x, y + r * 0.4, z, { ...o, span: 1.3 + R() * 0.9, colour: ['#ffb14a', '#8f1f05'], glow: 1.7, alpha: 0.55 });
-    }
-    for (let i = 0; i < 70; i++) {
-      const a = (i / 70) * 6.283, v = r * 5;
-      this.soft(this.smoke, x, y + 1.5, z, { vx: Math.cos(a) * v, vy: 0.5, vz: Math.sin(a) * v, drag: 1.9, size: [r * 0.3, r * 0.95], span: 1.5 + R(), colour: ['#d9cdb9', '#b9ad9b'], alpha: 0.35 });
+    this.mushroom(x, y, z, r);
+  }
+
+  /** The tall cloud over a nuke: a cap that rises and rolls over on itself, on a stem, with a skirt of dust. */
+  mushroom(x, y, z, r) {
+    const R = Math.random, top = r * 2.1, T = 6.5;
+    const rise = t => 1 - Math.exp(-t * 1.15), wide = t => r * (0.3 + 0.62 * (1 - Math.exp(-t * 0.95)));
+    const puff = (sys, path, o) => {
+      this.soft(sys, x, y, z, { fade: 0.55, ...o });
+      const p = sys.list[sys.list.length - 1];
+      p.path = path; path(p, Math.max(0, p.t));
+    };
+    // The cap: a fat ring turning inside out, up through the middle and down the outside.
+    const cap = (sys, fat, o) => {
+      const a = R() * 6.283, p0 = R() * 6.283, d = fat * (0.55 + 0.45 * Math.sqrt(R())), lump = 0.9 + R() * 0.2;
+      puff(sys, (p, t) => {
+        const w = wide(t) * lump, p1 = p0 - 2.6 * rise(t * 0.8) * 2, tube = w * 0.62 * d, out = Math.max(0, w * 0.62 + Math.cos(p1) * tube);
+        p.x = x + Math.cos(a) * out; p.z = z + Math.sin(a) * out;
+        p.y = y + top * rise(t) + Math.sin(p1) * tube * 0.72;
+      }, o);
+    };
+    const dome = (sys, o) => {
+      const a = R() * 6.283, u = Math.sqrt(R());
+      puff(sys, (p, t) => {
+        const w = wide(t) * 0.95;
+        p.x = x + Math.cos(a) * w * u; p.z = z + Math.sin(a) * w * u;
+        p.y = y + top * rise(t) + w * 0.62 * Math.sqrt(1 - u * u * 0.9);
+      }, o);
+    };
+    const stem = (sys, o, lift = 1) => {
+      const a = R() * 6.283, s = R(), u = 0.55 + 0.45 * R(), turn = 0.5 + R() * 0.5;
+      puff(sys, (p, t) => {
+        const H = (s * 0.85 + 0.15 * rise(t)) * top * rise(t) * lift, k = H / top, thick = r * (0.17 + 0.3 * (1 - k) ** 5 + 0.1 * k ** 4) * u;
+        p.x = x + Math.cos(a + t * turn) * thick; p.z = z + Math.sin(a + t * turn) * thick; p.y = y + H;
+      }, o);
+    };
+    const S = { span: T, size: [r * 0.3, r * 0.62] };
+    for (let i = 0; i < 230; i++) cap(this.smoke, 1, { ...S, span: T * (0.75 + R() * 0.35), colour: i % 3 ? ['#5a3c2a', '#a89a8d'] : ['#33251d', '#7d7269'], alpha: 0.75 });
+    for (let i = 0; i < 90; i++) dome(this.smoke, { ...S, span: T * (0.75 + R() * 0.35), colour: ['#6b4932', '#beb2a6'], alpha: 0.7 });
+    for (let i = 0; i < 150; i++) stem(this.smoke, { span: T * (0.7 + R() * 0.4), size: [r * 0.2, r * 0.38], colour: ['#4a3425', '#938579'], alpha: 0.75 });
+    // The fire has the same shape and burns out from the stem up.
+    for (let i = 0; i < 130; i++) cap(this.fire, 0.95, { span: 1.6 + R() * 1.9, size: [r * 0.35, r * 0.5], colour: ['#ffb545', '#8f1f05'], glow: 1.25, alpha: 0.42 });
+    for (let i = 0; i < 40; i++) dome(this.fire, { span: 1.2 + R() * 1.3, size: [r * 0.35, r * 0.5], colour: ['#ffc860', '#a02806'], glow: 1.2, alpha: 0.4 });
+    for (let i = 0; i < 70; i++) stem(this.fire, { span: 1.1 + R() * 1.3, size: [r * 0.22, r * 0.3], colour: ['#ffb040', '#a02806'], glow: 1.1, alpha: 0.4 });
+    for (let i = 0; i < 90; i++) {
+      const a = (i / 90) * 6.283, v = r * (3.4 + R() * 1.4);
+      this.soft(this.smoke, x + Math.cos(a) * r * 0.3, y + 1.5, z + Math.sin(a) * r * 0.3, { vx: Math.cos(a) * v, vy: 0.8, vz: Math.sin(a) * v, drag: 1.9, size: [r * 0.22, r * 0.6], span: 2.2 + R() * 1.6, colour: [this.theme.soil[1], '#b9ad9b'], alpha: 0.42 });
     }
   }
 
@@ -503,6 +539,94 @@ export class World {
     this.scene.add(m); this.beams.push({ m, t: 0 });
   }
 
+  // ---- burning liquid ----
+  makeFuel() {
+    const g = new THREE.BufferGeometry(), pos = this.ground.geometry.attributes.position.array.slice();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    g.setAttribute('deep', new THREE.BufferAttribute(new Float32Array(N * N), 1).setUsage(THREE.DynamicDrawUsage));
+    g.setIndex(this.ground.geometry.index);
+    this.fuelMesh = new THREE.Mesh(g, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, uniforms: { time: this.seaMat.uniforms.time },
+      vertexShader: 'attribute float deep; varying float d; varying vec3 w; void main(){ d = deep; w = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+      fragmentShader: `varying float d; varying vec3 w; uniform float time;
+        ${NOISE}
+        void main(){
+          if (d < .015) discard;
+          vec2 q = w.xz * .32;
+          float swirl = fbm(q + vec2(fbm(q * 1.6 + time * .22), fbm(q * 1.6 - time * .19)) * 1.5);
+          float skin = smoothstep(.5, .72, swirl), vein = smoothstep(.09, 0., abs(swirl - .52));
+          vec3 c = mix(vec3(1.15, .2, .015), vec3(.2, .025, .01), skin) + vec3(.8, .3, .03) * vein;
+          c *= .85 + .3 * sin(time * 9. + swirl * 30.);
+          gl_FragColor = vec4(c, smoothstep(.015, .12, d) * .94);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }` }));
+    this.fuelMesh.frustumCulled = false; this.fuelMesh.visible = false;
+    this.scene.add(this.fuelMesh);
+  }
+
+  /** Lay the surface of the liquid over the ground. */
+  setFuel(fuel) {
+    this.fuelMesh.visible = !!fuel?.box;
+    if (!fuel?.box) return;
+    const a = this.fuelMesh.geometry.attributes, p = a.position.array, deep = a.deep.array, { d, box: { i0, i1, j0, j1 } } = fuel, h = this.terrain.h;
+    deep.fill(0);
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+      const k = j * N + i;
+      if (d[k]) { p[k * 3 + 1] = h[k] + d[k] + 0.05; deep[k] = d[k]; continue; }
+      // Dry samples carry the level of the liquid beside them, so its edge is where it meets the ground.
+      let top = -Infinity;
+      for (const o of [-1, 1, -N, N]) if (d[k + o] > 0) top = Math.max(top, h[k + o] + d[k + o]);
+      p[k * 3 + 1] = Math.min(top, h[k] - 0.02) > -100 ? Math.min(top, h[k] - 0.02) : h[k] - 1;
+    }
+    a.position.needsUpdate = a.deep.needsUpdate = true;
+  }
+
+  /** Fire and smoke off the liquid, thicker where it is deep. */
+  flames(fuel, dt) {
+    const wet = fuel.wet, R = Math.random, some = n => Math.floor(n) + (R() < n % 1 ? 1 : 0);
+    if (!wet.length) return;
+    const pick = () => { const k = wet[Math.floor(R() * wet.length)]; return [(k % N + R() - 0.5) * CELL - HALF, this.terrain.h[k] + fuel.d[k], (Math.floor(k / N) + R() - 0.5) * CELL - HALF, fuel.d[k]]; };
+    for (let i = some(Math.min(170, wet.length * 0.5) * dt); i > 0; i--) {
+      const [x, y, z, d] = pick(), big = 1 + Math.min(1.5, d);
+      this.soft(this.fire, x, y + big, z, { vy: (2 + R() * 3) * big, rise: 3, drag: 0.8, size: [3 * big, 4.2 * big], span: 0.4 + R() ** 2 * 0.6, colour: ['#ff9a30', '#c22a08'], glow: 1, alpha: 0.42, tongue: true });
+    }
+    for (let i = some(Math.min(40, wet.length * 0.1) * dt); i > 0; i--) {
+      const [x, y, z, d] = pick(), big = 1 + Math.min(1, d);
+      this.soft(this.smoke, x, y + 4 * big, z, { vy: 7, rise: 2, drag: 0.5, size: [2.5 * big, 9 * big], span: 2.8, colour: ['#1a1512', '#4b443d'], alpha: 0.4 });
+    }
+    if (R() < dt * 20) { const [x, , z] = pick(); this.clearScenery(x, z, 2.4); }
+    const [x, y, z] = pick();
+    this.flash.color.set('#ff8a3a'); this.flash.position.lerp(new THREE.Vector3(x, y + 6, z), 0.1); this.flash.intensity = 350 + wet.length * 0.7 + R() * 200;
+  }
+
+  /** A riot bomb: earth thrown out in every direction, and no fire. */
+  dirtBurst(x, y, z, r) {
+    const soil = this.theme.soil, R = Math.random;
+    this.shake = Math.min(4.5, this.shake + r * 0.08);
+    for (let i = 0; i < 60 + r * 5; i++) {
+      const a = R() * 6.283, out = r * (0.5 + R() * 1.5), up = r * (0.8 + R() * 1.8), s = Math.sqrt(R()) * r * 0.6;
+      this.soft(this.smoke, x + Math.cos(a) * s, y + R() * 2, z + Math.sin(a) * s, { vx: Math.cos(a) * out, vy: up, vz: Math.sin(a) * out, drag: 1.9, rise: -r * 0.35, size: [r * 0.25, r * (0.6 + R() * 0.4)], span: 1.3 + R() * 1.7, colour: [soil[i % 2], soil[1]], alpha: 0.62 });
+    }
+    for (let i = 0; i < 50 + r * 5; i++) {
+      const a = R() * 6.283, v = r * (0.4 + R() * 1.3), c = this.chip(x + Math.cos(a) * r * 0.4, y + 1, z + Math.sin(a) * r * 0.4, 10, 0.2 + R() ** 3 * r * 0.09, soil[i % 2]);
+      c.vx = Math.cos(a) * v; c.vz = Math.sin(a) * v; c.vy = 12 + R() * r * 1.5;
+    }
+  }
+
+  /** Earth and dust driven out of a turret in a wedge. `R` is how far the front has got. */
+  jet(x, y, z, heading, half, R, t) {
+    const soil = this.theme.soil, r = Math.random;
+    if (t < 0.03) this.muzzleFlash(x, y + 2, z, { x: Math.sin(heading * DEG), y: 0.35, z: -Math.cos(heading * DEG) });
+    for (let i = 0; i < 9; i++) {
+      const a = (heading + (r() * 2 - 1) * half) * DEG, s = R * (0.5 + r() * 0.5), dx = Math.sin(a), dz = -Math.cos(a), px = x + dx * s, pz = z + dz * s, v = 14 + r() * 16;
+      const base = Math.max(y, this.terrain.heightAt(px, pz)) + r() * 3;
+      this.soft(this.smoke, px, base + 0.5, pz, { vx: dx * v, vy: 5 + r() * 11, vz: dz * v, drag: 2, rise: -3, size: [2 + R * 0.08, 6 + R * 0.22], span: 1.4 + r() * 1.5, colour: [soil[i % 2], soil[1]], alpha: 0.6 });
+      const c = this.chip(px, base + 1, pz, 10, 0.2 + r() ** 3 * 0.8, soil[i % 2]);
+      c.vx = dx * v * 1.1; c.vz = dz * v * 1.1; c.vy = 9 + r() * 16;
+    }
+  }
+
   // ---- aiming dots and tracer paths ----
   makeAim() {
     const dots = (n, size, opacity) => {
@@ -510,7 +634,26 @@ export class World {
       m.frustumCulled = false; m.count = 0; this.scene.add(m); return m;
     };
     this.aimDots = dots(220, 0.3, 0.95);
-    this.trailDots = dots(600, 0.24, 0.8);
+    // A smoke tracer's path: short rods end to end, so it can grow while the shell flies.
+    this.trail = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.15, 0.15, 1, 8, 1, true), new THREE.MeshBasicMaterial({ toneMapped: false, fog: false }), 700);
+    this.trail.frustumCulled = false; this.trail.count = 0; this.scene.add(this.trail);
+  }
+  /** Draw a path as a line. `pts` is x, y, z over and over; null takes the line away. */
+  setTrail(pts, colour) {
+    const t = this.trail, every = 4;
+    if (!pts) { t.count = 0; return; }
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), a = new THREE.Vector3(), b = new THREE.Vector3(), s = new THREE.Vector3(1, 1, 1);
+    const n = Math.min(700, Math.floor((pts.length / 3 - 1) / every));
+    if (n < t.count) t.count = 0;
+    if (n <= t.count) return;
+    for (let i = Math.max(0, t.count); i < n; i++) {
+      a.fromArray(pts, i * every * 3); b.fromArray(pts, (i + 1) * every * 3);
+      s.y = a.distanceTo(b) * 1.04;
+      m.compose(a.clone().add(b).multiplyScalar(0.5), q.setFromUnitVectors(UP, b.sub(a).normalize()), s);
+      t.setMatrixAt(i, m);
+    }
+    t.count = n; t.instanceMatrix.needsUpdate = true;
+    t.material.color.set(colour);
   }
   setDots(mesh, pts, every, colourOf) {
     const m = new THREE.Matrix4();
@@ -569,6 +712,7 @@ export class World {
     sys.list = sys.list.filter(o => (o.t += dt) < o.span);
     for (const o of sys.list) {
       if (o.t < 0) continue;
+      if (o.path) { o.path(o, o.t); o.r += o.spin * dt; continue; }
       const f = Math.exp(-o.drag * dt);
       o.vx = o.vx * f + wind.x * 0.25 * dt; o.vz = o.vz * f + wind.z * 0.25 * dt; o.vy = o.vy * f + o.rise * dt;
       o.x += o.vx * dt; o.y += o.vy * dt; o.z += o.vz * dt; o.r += o.spin * dt;
@@ -579,7 +723,7 @@ export class World {
     let n = 0;
     for (const o of sys.list) {
       if (o.t < 0) continue;
-      const k = o.t / o.span, e = 1 - (1 - k) ** 2, a = o.a * Math.min(1, k * 12) * (1 - k) ** 1.2 * (sort ? 1.25 : 1.6), i = n++;
+      const k = o.t / o.span, e = 1 - (1 - k) ** 2, a = o.a * Math.min(1, k * 12) * (1 - k) ** o.fade * (sort ? 1.25 : 1.6), i = n++;
       P[i * 3] = o.x; P[i * 3 + 1] = o.y; P[i * 3 + 2] = o.z;
       T[i * 4] = lerp(o.c0.r, o.c1.r, e) * o.glow; T[i * 4 + 1] = lerp(o.c0.g, o.c1.g, e) * o.glow; T[i * 4 + 2] = lerp(o.c0.b, o.c1.b, e) * o.glow; T[i * 4 + 3] = Math.min(1, a);
       L[i * 2] = lerp(o.s0, o.s1, e) * 1.5; L[i * 2 + 1] = o.r;

@@ -2,10 +2,11 @@
 import { Terrain, SHAPE_NAMES, HALF } from './terrain.js';
 import { World, THEMES } from './world.js';
 import { WEAPONS, GEAR, PLAIN, PX, BORES, UNGUIDED, isShield, startingStock } from './weapons.js';
-import { launch, stepShell, contact, forecast, topPower, STEP, BODY, DOME } from './ballistics.js';
+import { Fuel } from './fuel.js';
+import { launch, stepShell, contact, forecast, topPower, STEP, BODY, DOME, GRAVITY } from './ballistics.js';
 import { planTurn, shopFor, solve } from './ai.js';
 import { cleanOptions, cleanTank, packTank, applyGround, diffGround, wholeGround, snapGround } from './wire.js';
-import { clamp, headingTo, lerp, makeRng, turnBetween, direction } from './util.js';
+import { clamp, headingTo, lerp, makeRng, turnBetween, direction, DEG } from './util.js';
 import { sound } from './audio.js';
 
 export const PAY = { damage: 40, kill: 4000, win: 5000, round: 1000 };
@@ -39,7 +40,7 @@ export class Game {
   reset() {
     this.match++;
     for (const b of this.bodies || []) this.world.removeShell(b.mesh);
-    this.bodies = []; this.flames = []; this.waiting = []; this.timers = [];
+    this.bodies = []; this.fuel = this.jet = null; this.waiting = []; this.timers = [];
     this.lag = this.owed = 0;
     this.glide = this.tween = this.fireNow = this.active = this.lead = this.trail = null;
     this.mode = 'title';
@@ -111,7 +112,7 @@ export class Game {
   async playRound(live) {
     this.buildMap(newSeed());
     this.world.clearTanks();
-    this.world.setDots(this.world.trailDots, [], 1);
+    this.world.setTrail(null);
     this.env.gravity = this.options.gravity;
     const spots = this.terrain.spawnPoints(this.tanks.length, this.rng).sort(() => Math.random() - 0.5);
     this.tanks.forEach((k, i) => {
@@ -264,7 +265,7 @@ export class Game {
     this.buildMap(Math.floor(+m.seed) || 1, Math.abs(Math.floor(+m.theme)) || 0);
     applyGround(this.terrain, m.ground);
     this.world.clearTanks();
-    this.world.setDots(this.world.trailDots, [], 1);
+    this.world.setTrail(null);
     this.env = { wind: { x: +m.wind.x || 0, z: +m.wind.z || 0 }, gravity: this.options.gravity };
     for (const k of this.tanks) {
       k.active = false;
@@ -279,7 +280,7 @@ export class Game {
   /** Guest: how the host says things stand after a shot. */
   settleTo(m) {
     for (const b of this.bodies) this.world.removeShell(b.mesh);
-    this.bodies = []; this.flames = []; this.lead = this.trail = null;
+    this.bodies = []; this.fuel = this.jet = null; this.lead = this.trail = null;
     this.takeTanks(m.tanks);
     applyGround(this.terrain, m.ground);
     for (const k of this.tanks) if (!k.alive && !this.world.tanks.get(k)?.dead) this.world.wreck(k);
@@ -304,13 +305,8 @@ export class Game {
 
     // Everything that starts at the tank itself.
     if (kind === 'riot' || kind === 'wedge') {
-      if (kind === 'riot') { this.terrain.clear(k.x, k.z, weapon.r, k.y, k.heading, weapon.half); k.buried = false; this.world.clearScenery(k.x, k.z, 6); }
-      else this.terrain.wedge(k.x, k.z, weapon.r, k.heading, weapon.half, weapon.height);
-      for (let i = 0; i < 110; i++) {
-        const d = direction(k.heading + (Math.random() - 0.5) * 2 * weapon.half, 0), s = 3 + Math.random() * weapon.r * 0.7;
-        this.world.chip(k.x + d.x * s, k.y + 2, k.z + d.z * s, 20, 0.35, this.world.theme.soil[i % 2]);
-      }
-      this.world.shake += 1; sound.boom(9);
+      this.jet = { k, w: weapon, y: k.y, heading: k.heading, t: 0 };
+      this.world.shake += 1.6; sound.boom(weapon.r > 20 ? 16 : 10); sound.thud();
       return;
     }
     if (kind === 'plasma') return this.plasma(k, weapon, cells);
@@ -357,8 +353,8 @@ export class Game {
       if ((b.fuse -= STEP) <= 0) { b.dead = true; this.explode(b.x, b.y, b.z, b.blast, b.owner); }
       return;
     }
-    if (b.hold > 0) {                  // a warhead still in the barrel
-      if ((b.hold -= STEP) <= 0) { b.mesh.visible = true; sound.fire(); this.world.muzzleFlash(b.x, b.y, b.z, direction(b.owner.heading, b.owner.elevation)); }
+    if (b.hold > 0) {                  // a warhead about to leap
+      if ((b.hold -= STEP) <= 0) { b.mesh.visible = true; sound.fire(); }
       return;
     }
     if (b.rolling !== undefined) return this.roll(b);
@@ -375,7 +371,7 @@ export class Game {
       }
     }
     stepShell(b, this.env);
-    if (b === this.lead && this.trail) this.trail.push(b.x, b.y, b.z);
+    if (b === this.lead && this.trail && !b.leap) this.trail.push(b.x, b.y, b.z);
     if (b.weapon.kind === 'mirv' && !b.child && rising && b.vy <= 0) {
       b.dead = true;
       sound.clank();
@@ -497,12 +493,11 @@ export class Game {
       this.fizzle(b);
     } else if (kind === 'fire') {
       // Fuel that goes off underground spreads less.
-      const deep = clamp((top - b.y) / 4, 0, 0.6), drops = Math.round(w.drops * (1 - deep));
-      this.world.explosion(b.x, top, b.z, 5); sound.boom(6); this.world.clearScenery(b.x, b.z, 6);
-      for (let i = 0; i < drops; i++) {
-        const a = this.luck() * 6.283, d = this.luck() * w.r;
-        this.flames.push({ x: b.x + Math.cos(a) * d, z: b.z + Math.sin(a) * d, vx: Math.cos(a) * d, vz: Math.sin(a) * d, life: 0, span: 3 + this.luck() * 2, owner: b.owner });
-      }
+      const deep = clamp((top - b.y) / 4, 0, 0.6), hot = w.heat > 1;
+      this.world.explosion(b.x, top, b.z, hot ? 9 : 6); sound.boom(hot ? 11 : 7); this.world.clearScenery(b.x, b.z, hot ? 9 : 6);
+      this.fuel = new Fuel(t, b.owner, w.heat);
+      this.fuel.pour(b.x, b.z, hot ? 6.5 : 4.5, w.fuel * (1 - deep));
+      Object.assign(this.focus, { r: hot ? 12.5 : 9, pitch: 0.62 });      // look down into the pool
     } else if (kind === 'funky') {
       const blast = () => ({ r: w.burst, dmg: w.dmg, tint: `hsl(${Math.floor(this.luck() * 360)},95%,55%)` });
       this.explode(b.x, b.y, b.z, blast(), b.owner, top);
@@ -513,16 +508,21 @@ export class Game {
       }
     } else if (kind === 'leap') {
       this.explode(b.x, b.y, b.z, { ...w, r: w.steps[b.leap] }, b.owner, top);
-      this.leapOn(b);
+      b.top = top;
+      this.leapOn(b, hit);
     } else {
       this.explode(b.x, b.y, b.z, w, b.owner, top);
     }
   }
 
-  /** LeapFrog: once one warhead is done, the next leaves the gun on the same aim. */
-  leapOn(b) {
+  /** LeapFrog: the next warhead takes off from where the last one went off, and goes half as far. */
+  leapOn(b, struck) {
     if (b.weapon.kind !== 'leap' || b.leap >= 2) return;
-    this.lead = this.addBody(b.start, b.owner, b.weapon, { start: b.start, trigger: b.trigger, homing: b.homing && { id: b.homing.id, target: b.homing.target }, leap: b.leap + 1, hold: 0.9 });
+    const v = Math.hypot(b.vx, b.vz) > 0.01 ? b : b.start, d = Math.hypot(v.vx, v.vz) || 1;
+    const hop = (b.hop ?? flat(b.start, b)) / 2, e = 55 * DEG;
+    const speed = Math.sqrt(hop * GRAVITY * this.env.gravity / Math.sin(2 * e)), out = speed * Math.cos(e);
+    this.lead = this.addBody({ x: b.x, y: Math.max(b.y, b.top ?? 0) + 0.8, z: b.z, vx: v.vx / d * out, vy: speed * Math.sin(e), vz: v.vz / d * out, age: 0 },
+      b.owner, b.weapon, { start: b.start, trigger: b.trigger, leap: b.leap + 1, hop, skip: struck, hold: 0.35 });
     this.lead.mesh.visible = false;
   }
 
@@ -600,8 +600,9 @@ export class Game {
   }
 
   explode(x, y, z, w, owner, surface = y) {
-    this.world.explosion(x, Math.max(y, surface - 2), z, w.r, w.tint);
-    this.terrain.carve(x, y, z, w.r);
+    if (w.kind === 'strip') this.world.dirtBurst(x, Math.max(y, surface - 2), z, w.r);
+    else this.world.explosion(x, Math.max(y, surface - 2), z, w.r, w.tint);
+    this.terrain.carve(x, y, z, w.r, w.kind !== 'strip');
     this.world.clearScenery(x, z, w.r);
     sound.boom(w.r);
     if (this.mode === 'flight') this.focus = { x, y: Math.max(y, 1), z, r: w.r };
@@ -671,6 +672,8 @@ export class Game {
       else this.world.point(b.mesh, b.vx, b.vy, b.vz);
       if (b.digging === undefined) this.world.soft(this.world.smoke, b.x, b.y, b.z, { size: [0.7, 2.6], span: 1.3, colour: ['#e8e4dc', '#b9b5ae'], alpha: 0.34 });
     }
+    if (this.trailKept && this.trail) this.world.setTrail(this.trail, this.active.colour);
+    this.world.setFuel(this.fuel);
     if (this.glide && this.mode === 'aim') this.follow(dt);
     this.drawAim();
     this.moveCamera(dt);
@@ -695,17 +698,18 @@ export class Game {
     this.bodies = this.bodies.filter(b => !b.dead);
     if (!this.bodies.includes(this.lead)) this.lead = this.bodies[0] || null;
     this.burn(dt);
+    this.sweep(dt);
     if (this.terrain.moving) this.terrain.slump();
     if (this.mode !== 'title') for (const k of this.living()) this.settle(k, dt);
 
     if (this.waiting.length) {
-      const busy = this.bodies.length || this.flames.length || this.terrain.moving || this.tanks.some(k => k.alive && k.vy);
+      const busy = this.bodies.length || this.fuel || this.jet || this.terrain.moving || this.tanks.some(k => k.alive && k.vy);
       const hold = this.focus?.r > 16 ? 3.4 : 1.4;             // let a big cloud climb before moving on
       for (const w of [...this.waiting]) if ((w.still = busy ? 0 : w.still + dt) > hold) {
         this.waiting.splice(this.waiting.indexOf(w), 1);
         if (this.trail?.length) {
           this.active.last = this.trail.slice(-3);
-          if (this.trailKept) this.world.setDots(this.world.trailDots, this.trail, 5, this.active.colour);
+          if (this.trailKept) this.world.setTrail(this.trail, this.active.colour);
         }
         this.trail = null;
         w.done();
@@ -714,23 +718,28 @@ export class Game {
   }
 
   burn(dt) {
-    const W = this.world;
-    for (const f of this.flames) {
-      const s = this.terrain.slopeAt(f.x, f.z), drag = 1 - 1.8 * dt;
-      f.life += dt;
-      f.vx = (f.vx + s.x * 40 * dt) * drag; f.vz = (f.vz + s.z * 40 * dt) * drag;
-      f.x += f.vx * dt; f.z += f.vz * dt;
-      const y = this.terrain.heightAt(f.x, f.z);
-      if (y < 0.2) { f.life = 99; continue; }
-      this.terrain.burn(f.x, f.z, 2.6, dt * 0.9);
-      if (Math.random() < dt * 26) W.soft(W.fire, f.x + Math.random() - 0.5, y + 0.8, f.z + Math.random() - 0.5, { vy: 4 + Math.random() * 4, rise: 5, size: [3.2, 0.8], span: 0.7, colour: ['#ffa03a', '#c22a08'], glow: 1.1, alpha: 0.5 });
-      if (Math.random() < dt * 4) W.soft(W.smoke, f.x, y + 3.5, f.z, { vy: 6, rise: 2, drag: 0.6, size: [2, 9], span: 2.6, colour: ['#1a1512', '#4b443d'], alpha: 0.42 });
-      if (Math.random() < dt * 2) W.clearScenery(f.x, f.z, 2.4);
-      for (const k of this.living()) if (!k.buried && flat(k, f) < 4.4) { k.heat += dt * 2; k.heatBy = f.owner; }
+    const W = this.world, fuel = this.fuel;
+    if (fuel) {
+      if (!fuel.step(dt)) this.fuel = null;
+      for (const k of this.living()) if (!k.buried) {
+        const heat = fuel.burnAt(k) * dt;
+        if (heat) { k.heat += heat; k.heatBy = fuel.owner; }
+      }
+      W.flames(fuel, dt);
     }
-    if (this.flames.length) { W.flash.position.set(this.flames[0].x, this.terrain.heightAt(this.flames[0].x, this.flames[0].z) + 5, this.flames[0].z); W.flash.intensity = 500 + Math.random() * 300; }
-    this.flames = this.flames.filter(f => f.life < f.span);
-    for (const k of this.living()) if (k.heat > 10 || (k.heat > 0 && !this.flames.length)) { this.hurt(k, k.heat, k.heatBy); k.heat = 0; }
+    for (const k of this.living()) if (k.heat > 10 || (k.heat > 0 && !this.fuel)) { this.hurt(k, k.heat, k.heatBy); k.heat = 0; }
+  }
+
+  /** Riot weapons and dirt charges: a wedge of earth on the move, spreading out from the turret. */
+  sweep(dt) {
+    const s = this.jet;
+    if (!s) return;
+    const { k, w } = s, R = w.r * Math.min(1, (s.t += dt) / 0.4);
+    if (w.kind === 'riot') { this.terrain.clear(k.x, k.z, w.r, s.y, s.heading, w.half, R); k.buried = false; this.world.clearScenery(k.x, k.z, 6); }
+    this.world.jet(k.x, s.y, k.z, s.heading, w.half, R, s.t);
+    if (R < w.r) return;
+    if (w.kind === 'wedge') this.terrain.wedge(k.x, k.z, w.r, s.heading, w.half, w.height);
+    this.jet = null;
   }
 
   /** Tanks ride gently rising ground, get buried by a sudden load, and fall when undermined. */
@@ -756,7 +765,7 @@ export class Game {
 
   drawAim() {
     const w = this.world, k = this.active, guide = this.options?.guide;
-    if (this.mode === 'title') w.trailDots.count = 0;
+    if (this.mode === 'title') w.setTrail(null);
     if (this.mode !== 'aim' || !this.mine(k) || guide === 'off') { w.aimDots.count = 0; this.aimKey = ''; return; }
     const key = [k.heading, k.elevation, k.power, k.x, k.y, k.z].join();
     if (key === this.aimKey) return;
@@ -775,7 +784,7 @@ export class Game {
       Object.assign(g, { x: k.x + d.x * 5, y: k.y - L.dist * 0.05 + (k.buried ? 8 : 0), z: k.z + d.z * 5, yaw: k.heading + L.yaw, pitch: L.pitch, dist: L.dist, speed: 5 });
     } else {
       const f = this.mode === 'flight' && this.lead ? this.lead : this.focus, r = !this.lead && this.focus?.r || 0;
-      if (f) Object.assign(g, { x: f.x, y: f.y + 2 + r * 0.8, z: f.z, yaw: (this.flightYaw ?? 0) + L.yaw, pitch: this.lead ? 0.3 : 0.36, dist: this.lead ? 34 : Math.max(48, r * 5), speed: this.lead ? 7 : 3 });
+      if (f) Object.assign(g, { x: f.x, y: f.y + 2 + r * (r > 16 ? 1.2 : 0.8), z: f.z, yaw: (this.flightYaw ?? 0) + L.yaw, pitch: this.lead ? (this.lead.leap ? 0.6 : 0.3) : f.pitch ?? 0.36, dist: this.lead ? (this.lead.leap ? 62 : 34) : Math.max(48, r * (r > 16 ? 6 : 5)), speed: this.lead ? 7 : 3 });
     }
   }
 }

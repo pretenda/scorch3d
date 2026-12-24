@@ -91,12 +91,12 @@ export class Terrain {
   }
 
   /** Remove a ball of ground. Anything above the ball drops into the hole. */
-  carve(x, y, z, r) {
+  carve(x, y, z, r, burnt = true) {
     this.each(x, z, r, (k, d2) => {
       const half = Math.sqrt(r * r - d2), bottom = y - half, top = Math.min(y + half, this.h[k]);
       if (top > bottom) this.h[k] = Math.max(Math.min(this.h[k], BEDROCK), this.h[k] - (top - bottom));
     });
-    this.each(x, z, r * 1.25, (k, d2) => {
+    if (burnt) this.each(x, z, r * 1.25, (k, d2) => {
       const heat = 1 - Math.sqrt(d2) / (r * 1.25);
       this.scorch[k] = Math.min(1, this.scorch[k] + heat * 1.3);
     });
@@ -140,11 +140,12 @@ export class Terrain {
 
   bearing(k, x, z) { return headingTo({ x, z }, { x: (k % N) * CELL - HALF, z: Math.floor(k / N) * CELL - HALF }); }
 
-  /** Shave ground down to `level` in a wedge around `heading`, and free the middle on every side. */
-  clear(x, z, r, level, heading, half) {
-    this.each(x, z, r, (k, d2) => {
-      const d = Math.sqrt(d2), open = Math.abs(turnBetween(heading, this.bearing(k, x, z))) < half;
-      const ramp = level + Math.max(0, d - (open ? r * 0.7 : 5)) * 1.2;
+  /** Shave ground down to `level` in a wedge around `heading`, and free the middle on every side.
+   *  `reach` stops it short, for a wedge that is still spreading. */
+  clear(x, z, r, level, heading, half, reach = r) {
+    this.each(x, z, reach, (k, d2) => {
+      const d = Math.sqrt(d2), off = Math.abs(turnBetween(heading, this.bearing(k, x, z))) / half;
+      const ramp = level + Math.max(0, d - lerp(r * 0.75, 5, clamp((off - 0.75) / 0.5, 0, 1))) * 1.2;
       if (this.h[k] > ramp) this.h[k] = ramp;
     });
     this.dirty = this.moving = true;

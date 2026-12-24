@@ -58,7 +58,7 @@ function setUp(i) {
   world.clearTanks(); game.tanks = [];
   world.smoke.list = []; world.fire.list = []; world.chips = [];
   world.flash.intensity = world.glare = world.shake = 0;
-  world.setDots(world.trailDots, [], 1);
+  world.setTrail(null);
   ground.h.set(whole);
   ground.scorch.fill(0);
   world.setTerrain(ground);
@@ -70,7 +70,7 @@ function setUp(i) {
     const t = game.tanks[1];
     gun.elevation = Math.atan2(t.y - gun.y - 0.7, gun.z - t.z) / DEG;
   } else {
-    const far = w.kind === 'roll' ? MARK.z + 25 : MARK.z;      // rollers get room to roll
+    const far = MARK.z + ({ roll: 25, leap: 40 }[w.kind] || 0);      // room to roll, or to leap on
     let lo = 50, hi = 1000;
     for (let n = 0; n < 16; n++) {
       gun.power = (lo + hi) / 2;
@@ -78,6 +78,11 @@ function setUp(i) {
     }
   }
   if (w.kind === 'riot') { ground.ball(gun.x, gun.y, gun.z, 10); while (ground.slump()); }
+  if (w.kind === 'fire') {               // a hollow beside the landing spot, for the fuel to run into
+    ground.carve(MARK.x + 5, ground.heightAt(MARK.x, MARK.z) + 11, MARK.z - 12, 16);
+    ground.scorch.fill(0);
+    while (ground.slump());
+  }
   const mended = ground.h.slice();
   ground.h.set(broken);
   ground.dirty = true; ground.moving = false;

@@ -25,7 +25,7 @@ export function stepShell(s, env) {
 /** What a shell is touching: 'ground', 'water', a tank, 'gone' or null. */
 export function contact(s, terrain, tanks, owner) {
   for (const k of tanks) {
-    if (!k.alive || (k === owner && s.age < 0.5)) continue;
+    if (!k.alive || ((k === owner || k === s.skip) && s.age < 0.5)) continue;
     const r = k.shield > 0 && k !== owner ? DOME : BODY + 0.5;     // your own shield lets your own shells through
     if ((s.x - k.x) ** 2 + (s.y - k.y - 1.6) ** 2 + (s.z - k.z) ** 2 < r * r) return k;
   }

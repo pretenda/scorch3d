@@ -43,6 +43,7 @@ To test against a local matching server, run `npx peerjs --port 9000` and set
 | `js/game.js` | Turns, shells in flight, damage, money. `PAY` sets the rewards |
 | `js/ballistics.js` | Shell flight, shared by the game and the computer players |
 | `js/terrain.js` | The ground: shapes, craters, landslides |
+| `js/fuel.js` | Napalm: liquid that runs, pools and burns |
 | `js/ai.js` | Computer players |
 | `js/world.js` | Rendering: island, sea, sky, tanks, smoke, camera |
 | `js/main.js` | Screens, controls, minimap |
