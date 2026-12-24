@@ -9,6 +9,11 @@ Browsers block JavaScript modules opened straight from disk, so serve the folder
 
     npx http-server -c-1        # or: python3 -m http.server
 
+## Test the weapons
+
+Open `/weapontest/`. Space (or the orange button) mends the ground, counts down from 3 and fires the
+next weapon onto open ground. The list, Previous and Again go straight to a weapon.
+
 ## Host it on GitHub Pages
 
 Settings > Pages > Deploy from a branch > `main`, `/ (root)`. All paths are relative, so it works
@@ -44,6 +49,7 @@ To test against a local matching server, run `npx peerjs --port 9000` and set
 | `js/online.js` | Hosting and joining: who is told what, dropouts |
 | `js/net.js` | Game codes and connections |
 | `js/wire.js` | Packing, checking and unpacking what is sent |
+| `js/weapontest.js`, `weapontest/` | The weapon test range |
 | `js/audio.js` | Synthesised sound |
 
 ## Weapons and accessories

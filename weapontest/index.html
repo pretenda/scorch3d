@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Scorch3D weapon test</title>
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Saira+Condensed:wght@600;800&family=Saira:wght@450;600;700&display=swap">
+<link rel="stylesheet" href="../style.css">
+<style>
+#count{position:fixed;top:20%;left:50%;transform:translate(-50%,-50%);font:800 170px/1 var(--head);color:#fff;text-shadow:0 4px 26px #000a;pointer-events:none}
+#test{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);width:min(760px,calc(100vw - 24px));padding:12px;border-radius:9px;background:var(--paper)}
+#test header{display:flex;justify-content:space-between;align-items:baseline;gap:12px}
+#test h1{margin:0;font:800 30px/1.05 var(--head);color:inherit;text-shadow:none}
+#test p{margin:4px 0 10px;font-size:15px;line-height:1.35;min-height:2.7em}
+#hits{font-weight:700;color:var(--hotdeep);white-space:nowrap}
+#row{display:grid;grid-template-columns:minmax(0,1fr) auto auto minmax(0,1.6fr);gap:8px}
+#next{background:var(--hot);color:#1d0a03;font:800 22px var(--head);min-height:48px}
+#next small{margin-inline-start:10px;font:600 14px Saira,sans-serif;opacity:.75}
+#pick{height:auto}
+#game{position:fixed;top:12px;left:12px;padding:10px 14px;border-radius:6px;background:#1b2417d9;color:#fff;font-weight:600;text-decoration:none}
+@media(max-width:600px){#row{grid-template-columns:1fr 1fr}#pick{grid-column:1/-1;height:44px;font-size:16px}#next{grid-column:1/-1}#test h1{font-size:25px}}
+@media(max-height:500px){#test{padding:8px 10px}#test p{min-height:0;margin:2px 0 6px;font-size:14px}#test h1{font-size:22px}#next{min-height:44px}#count{font-size:110px}}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="Weapon test range"></canvas>
+<a id="game" href="../">Back to the game</a>
+<div id="count" role="status"></div>
+<div id="test">
+  <header><h1 id="name"></h1><span id="hits"></span></header>
+  <p id="about"></p>
+  <div id="row"><select id="pick" aria-label="Weapon"></select><button id="prev">Previous</button><button id="again">Again</button><button id="next"></button></div>
+</div>
+<script type="module" src="../js/weapontest.js"></script>
+</body>
+</html>
