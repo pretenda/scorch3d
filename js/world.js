@@ -11,6 +11,8 @@ export const THEMES = {
 };
 export const PAINT = ['#b3392c', '#2f6da8', '#c79a24', '#4f7d38', '#7a4b9a', '#c96a2b', '#2f8f8a', '#8a8f96'];
 
+const GLOW = { mag: '#ffb765', shield: '#6fc8ff', force: '#7dffb0', heavyshield: '#b39bff', supermag: '#ff7d8e' };
+
 const NOISE = `
   float hash(vec2 p){ vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
   float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.-2.*f);
@@ -407,17 +409,18 @@ export class World {
     this.chips.push({ x, y, z, vx: Math.cos(a) * speed * Math.random(), vy: speed * e, vz: Math.sin(a) * speed * Math.random(), size, t: 0, span: 2 + Math.random() * 1.6, spin: Math.random() * 9, c: new THREE.Color(colour) });
   }
 
-  explosion(x, y, z, r) {
+  explosion(x, y, z, r, tint) {
     const R = Math.random, ball = () => { const a = R() * 6.283, u = R() * 2 - 1, s = Math.sqrt(1 - u * u); return [Math.cos(a) * s, Math.abs(u), Math.sin(a) * s]; };
     const big = r >= 17, soil = this.theme.soil, T = big ? 1.7 : 1;
     this.flash.position.set(x, y + r * 0.5 + 2, z);
-    this.flash.intensity = 380 * r;
+    this.flash.color.set(tint || '#ffa64d');
+    this.flash.intensity = (tint ? 90 : 380) * r;
     this.shake = Math.min(4.5, this.shake + r * 0.11);
     if (big) this.glare = Math.min(3, this.glare + r / 14);
-    this.soft(this.fire, x, y + 1, z, { size: [r * 3.4, r * 4.6], span: 0.16 * T, colour: ['#fff3d0'], glow: 5 });
+    this.soft(this.fire, x, y + 1, z, { size: [r * 3.4, r * 4.6], span: 0.16 * T, colour: [tint || '#fff3d0'], glow: tint ? 1 : 5 });
     for (let i = 0; i < 22 + r * 1.6; i++) {
       const [a, b, c] = ball(), v = r * (1.2 + R() * 2.2) / T;
-      this.soft(this.fire, x + a * r * 0.2, y + b * r * 0.2, z + c * r * 0.2, { vx: a * v, vy: b * v * 1.1, vz: c * v, drag: 3.2, rise: 3, size: [r * 0.6, r * (0.8 + R() * 0.5)], span: (0.35 + R() * 0.55) * T, colour: ['#ffd27a', '#d8330a'], glow: 2.4, alpha: 0.85 });
+      this.soft(this.fire, x + a * r * 0.2, y + b * r * 0.2, z + c * r * 0.2, { vx: a * v, vy: b * v * 1.1, vz: c * v, drag: 3.2, rise: 3, size: [r * 0.6, r * (0.8 + R() * 0.5)], span: (0.35 + R() * 0.55) * T, colour: tint ? [tint, tint] : ['#ffd27a', '#d8330a'], glow: tint ? 0.8 : 2.4, alpha: tint ? 0.6 : 0.85 });
     }
     for (let i = 0; i < 20 + r * 1.5; i++) {
       const [a, b, c] = ball(), v = r * (0.8 + R() * 1.5) / T;
@@ -447,6 +450,16 @@ export class World {
     }
   }
 
+  /** A ring of radiation running out from a tank. */
+  plasma(x, y, z, r) {
+    this.flash.position.set(x, y + 4, z); this.flash.intensity = 300 * r;
+    this.shake += 1;
+    for (let i = 0; i < 220; i++) {
+      const a = (i / 220) * 6.283, v = r * (1.6 + Math.random() * 0.8), px = x + Math.cos(a) * 3, pz = z + Math.sin(a) * 3;
+      this.soft(this.fire, px, y + 1 + Math.random() * 3, pz, { vx: Math.cos(a) * v, vy: Math.random() * 3, vz: Math.sin(a) * v, drag: 1.8, size: [2, 1 + r * 0.12], span: 0.8 + Math.random() * 0.5, colour: ['#8fe9ff', '#5a3bff'], glow: 2, alpha: 0.7 });
+    }
+  }
+
   splash(x, z, r = 5) {
     for (let i = 0; i < 40; i++) {
       const a = Math.random() * 6.283, s = Math.random() * r * 0.8;
@@ -455,7 +468,7 @@ export class World {
   }
 
   muzzleFlash(x, y, z, d) {
-    this.flash.position.set(x, y, z); this.flash.intensity = 1500;
+    this.flash.position.set(x, y, z); this.flash.color.set('#ffa64d'); this.flash.intensity = 1500;
     for (let i = 0; i < 26; i++) {
       const v = 6 + Math.random() * 26, j = () => (Math.random() - 0.5) * 7;
       this.soft(this.smoke, x, y, z, { vx: d.x * v + j(), vy: d.y * v + j(), vz: d.z * v + j(), drag: 3.4, rise: 1.2, size: [0.9, 3.6], span: 0.8 + Math.random() * 1.1, colour: ['#b8b0a4', '#dcd8d0'], alpha: 0.4 });
@@ -535,7 +548,7 @@ export class World {
       v.gun.rotation.x = k.elevation * DEG;
       v.gun.position.z = -1.25 + v.kick * 0.75;
       v.dome.visible = k.shield > 0;
-      v.dome.material.uniforms.tint.value.set(k.deflect ? '#ffb765' : '#6fc8ff');
+      v.dome.material.uniforms.tint.value.set(GLOW[k.shieldType] || '#6fc8ff');
       v.dome.material.uniforms.hot.value = Math.max(0, v.dome.material.uniforms.hot.value - dt * 2);
       v.chute.visible = !!k.floating;
     }

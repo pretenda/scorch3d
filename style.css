@@ -42,9 +42,9 @@ button:disabled{opacity:.45;cursor:default}
 output{text-align:end;font:800 23px var(--head);font-variant-numeric:tabular-nums}
 #drive{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;align-content:center}
 #drive p{margin:0;align-self:center}#drive .fwd{grid-column:2}#drive .fwd+button{grid-column:1}
-#arms{display:flex;flex-direction:column;gap:7px;max-height:160px}
-#weapons{display:flex;flex-wrap:wrap;gap:5px;align-content:flex-start;overflow:auto;flex:1}
-#gear{display:flex;flex-wrap:wrap;gap:5px}
+#arms{display:flex;flex-direction:column;gap:7px;max-height:196px}
+#weapons{display:flex;flex-wrap:wrap;gap:5px;align-content:flex-start;overflow:auto;flex:1 1 90px;min-height:73px}
+#gear{display:flex;flex-wrap:wrap;gap:5px;overflow:auto;max-height:73px;flex:none}
 #gear:empty{display:none}
 #arms button{min-height:34px;padding:0 9px;font-size:14px}
 button[aria-pressed=true]{background:var(--deep);color:#fff}
@@ -89,7 +89,7 @@ h3{margin:16px 0 6px;font:800 23px/1.1 var(--head)}
 @media(max-width:1000px){
   #deck{grid-template-columns:minmax(0,1fr) 88px;gap:8px;padding:10px}
   #mini{display:none}#aim,#drive{grid-column:1/-1}
-  #arms{max-height:none}#weapons,#gear{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
+  #arms{max-height:none}#weapons,#gear{flex:none;min-height:0;max-height:none;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
   #arms button{flex:none;min-height:42px}
   #say{top:120px;font-size:25px}
 }

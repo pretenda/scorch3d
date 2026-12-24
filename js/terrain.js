@@ -1,6 +1,6 @@
 // The ground: a square heightfield that can be carved, piled up and left to slump.
 // No rendering in here, so the physics and the computer players can run it anywhere.
-import { clamp, lerp, makeRng } from './util.js';
+import { clamp, headingTo, lerp, makeRng, turnBetween } from './util.js';
 
 export const SIZE = 240;          // world units along one side
 export const N = 193;             // samples along one side
@@ -111,12 +111,23 @@ export class Terrain {
     this.dirty = this.moving = true;
   }
 
-  /** Drop a mound of loose ground. */
-  pile(x, z, r, height) {
+  /** Add a ball of ground. Whatever part hangs in the air drops. */
+  ball(x, y, z, r) {
     this.each(x, z, r, (k, d2) => {
-      const t = 1 - d2 / (r * r);
-      this.h[k] += height * t * t;
-      this.scorch[k] *= 1 - t;
+      const half = Math.sqrt(r * r - d2), h = this.h[k];
+      this.h[k] = h < y - half ? h + half * 2 : Math.max(h, y + half);
+      this.scorch[k] *= Math.sqrt(d2) / r;
+    });
+    this.dirty = this.moving = true;
+  }
+
+  /** Throw up a ridge of ground in a wedge around `heading`, starting clear of the middle. */
+  wedge(x, z, r, heading, half, height) {
+    this.each(x, z, r, (k, d2) => {
+      const d = Math.sqrt(d2), off = Math.abs(turnBetween(heading, this.bearing(k, x, z))) / half;
+      if (d < 6 || off > 1) return;
+      this.h[k] += height * Math.sin(Math.PI * (d - 6) / (r - 6)) * (1 - off * off);
+      this.scorch[k] *= 0.3;
     });
     this.dirty = this.moving = true;
   }
@@ -127,10 +138,13 @@ export class Terrain {
     this.dirty = this.moving = true;
   }
 
-  /** Shave ground down to `level` around a point. */
-  clear(x, z, r, level) {
+  bearing(k, x, z) { return headingTo({ x, z }, { x: (k % N) * CELL - HALF, z: Math.floor(k / N) * CELL - HALF }); }
+
+  /** Shave ground down to `level` in a wedge around `heading`, and free the middle on every side. */
+  clear(x, z, r, level, heading, half) {
     this.each(x, z, r, (k, d2) => {
-      const ramp = level + Math.max(0, Math.sqrt(d2) - r * 0.6) * 1.2;
+      const d = Math.sqrt(d2), open = Math.abs(turnBetween(heading, this.bearing(k, x, z))) < half;
+      const ramp = level + Math.max(0, d - (open ? r * 0.7 : 5)) * 1.2;
       if (this.h[k] > ramp) this.h[k] = ramp;
     });
     this.dirty = this.moving = true;

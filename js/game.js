@@ -1,9 +1,9 @@
 // Match rules: turns, shells in flight, damage, money. Drawing goes through World, controls through UI.
 import { Terrain, SHAPE_NAMES, HALF } from './terrain.js';
 import { World, THEMES } from './world.js';
-import { WEAPONS, GEAR, startingStock } from './weapons.js';
-import { launch, stepShell, contact, forecast, topPower, STEP, BODY } from './ballistics.js';
-import { planTurn, shopFor } from './ai.js';
+import { WEAPONS, GEAR, PLAIN, PX, BORES, UNGUIDED, isShield, startingStock } from './weapons.js';
+import { launch, stepShell, contact, forecast, topPower, STEP, BODY, DOME } from './ballistics.js';
+import { planTurn, shopFor, solve } from './ai.js';
 import { clamp, headingTo, lerp, makeRng, turnBetween, direction } from './util.js';
 import { sound } from './audio.js';
 
@@ -53,7 +53,7 @@ export class Game {
   resume(saved) {
     this.reset();
     this.options = saved.options; this.round = saved.round;
-    this.tanks = saved.tanks.map(k => ({ ...k, stock: { ...k.stock, light: Infinity } }));
+    this.tanks = saved.tanks.map(k => ({ ...k, stock: { ...k.stock, [PLAIN]: Infinity } }));
     this.play(true);
   }
 
@@ -65,7 +65,7 @@ export class Game {
   async play(resumed = false) {
     const id = this.match, live = () => id === this.match;
     for (; this.round < this.options.rounds; this.round++) {
-      if (!resumed) for (const k of this.tanks) { k.stocked = k.driver !== 'human'; if (k.stocked) shopFor(k); }
+      if (!resumed) for (const k of this.tanks) { k.stocked = k.driver !== 'human'; if (k.stocked) shopFor(k, this.options); }
       resumed = false;
       this.mode = 'title';
       for (const k of this.tanks) if (!k.stocked) {
@@ -88,8 +88,8 @@ export class Game {
     this.env.gravity = this.options.gravity;
     const spots = this.terrain.spawnPoints(this.tanks.length, this.rng).sort(() => Math.random() - 0.5);
     this.tanks.forEach((k, i) => {
-      Object.assign(k, { x: spots[i].x, z: spots[i].z, hp: 100, alive: true, shield: 0, deflect: false, guided: false, buried: false, vy: 0, heat: 0,
-        floating: false, active: false, elevation: 45, power: 500, weapon: 'light', grudge: null, tries: 0, last: null, hurtBy: null });
+      Object.assign(k, { x: spots[i].x, z: spots[i].z, hp: 100, alive: true, shield: 0, shieldType: null, guide: null, trigger: false, packed: false, cells: 0, buried: false, vy: 0, heat: 0,
+        floating: false, active: false, elevation: 45, power: 500, weapon: PLAIN, grudge: null, tries: 0, last: null, hurtBy: null });
       k.y = this.terrain.heightAt(k.x, k.z);
       k.heading = k.hull = Math.round(headingTo(k, { x: 0, z: 0 }));
       this.world.addTank(k);
@@ -102,6 +102,11 @@ export class Game {
     this.ui.round(this);
     this.ui.say(`Round ${this.round + 1} of ${this.options.rounds}`);
     await this.wait(2.6);
+    for (const k of this.tanks) if (live() && k.driver === 'human' && k.stock.auto > 0 && Object.keys(GEAR).some(id => isShield(GEAR[id]) && k.stock[id] > 0)) {
+      const id = await this.ui.defend(this, k);
+      if (!live()) return;
+      if (id) this.useGear(k, id);
+    }
 
     for (let turn = 0; live() && this.living().length > 1; turn = (turn + 1) % order.length) {
       const k = order[turn];
@@ -140,7 +145,7 @@ export class Game {
       this.ui.say(Math.random() < 0.3 ? `${k.name}: “${LINES[Math.floor(Math.random() * LINES.length)]}”` : `${k.name} is taking aim`);
       await this.wait(0.8);
       const plan = planTurn(k, this.tanks, this.env, this.terrain);
-      if (plan.gear) this.useGear(k, plan.gear);
+      for (const g of plan.gear) this.useGear(k, g);
       const h = k.heading, e = k.elevation, turn = turnBetween(h, plan.heading);
       await new Promise(done => {
         let t = 0;
@@ -152,7 +157,7 @@ export class Game {
           if (t === 1) { this.tween = null; done(); }
         };
       });
-      Object.assign(k, { heading: plan.heading, elevation: plan.elevation, power: plan.power, weapon: plan.weapon });
+      Object.assign(k, { heading: plan.heading, elevation: plan.elevation, power: plan.power, weapon: plan.weapon, cells: plan.cells });
       await this.wait(0.3);
     }
     if (!live()) return;
@@ -176,7 +181,7 @@ export class Game {
       await this.quiet();
     }
     k.active = false;
-    if (!(k.stock[k.weapon] > 0)) k.weapon = 'light';
+    if (!(k.stock[k.weapon] > 0)) k.weapon = PLAIN;
   }
 
   living() { return this.tanks.filter(k => k.alive); }
@@ -188,26 +193,49 @@ export class Game {
   // ---- shooting ----
   fire(k, weapon) {
     if (k.stock[k.weapon] !== Infinity) k.stock[k.weapon]--;
+    const kind = weapon.kind;
     this.mode = 'flight';
     this.flightYaw = k.heading;
     this.focus = { x: k.x, y: k.y, z: k.z };
-    const s = launch(k), d = direction(k.heading, k.elevation);
-    if (weapon.kind === 'clear') {
-      this.terrain.clear(k.x, k.z, weapon.r, k.y);
-      k.buried = false;
-      this.world.clearScenery(k.x, k.z, weapon.r);
-      for (let i = 0; i < 90; i++) this.world.chip(k.x, k.y + 2, k.z, 20, 0.35, this.world.theme.soil[i % 2]);
+    this.trailKept = weapon.smoke;
+    let cells = 0;
+    if (weapon.energy) { cells = Math.min(k.cells, k.stock.battery || 0); if (cells) k.stock.battery -= cells; }
+
+    // Everything that starts at the tank itself.
+    if (kind === 'riot' || kind === 'wedge') {
+      if (kind === 'riot') { this.terrain.clear(k.x, k.z, weapon.r, k.y, k.heading, weapon.half); k.buried = false; this.world.clearScenery(k.x, k.z, 6); }
+      else this.terrain.wedge(k.x, k.z, weapon.r, k.heading, weapon.half, weapon.height);
+      for (let i = 0; i < 110; i++) {
+        const d = direction(k.heading + (Math.random() - 0.5) * 2 * weapon.half, 0), s = 3 + Math.random() * weapon.r * 0.7;
+        this.world.chip(k.x + d.x * s, k.y + 2, k.z + d.z * s, 20, 0.35, this.world.theme.soil[i % 2]);
+      }
       this.world.shake += 1; sound.boom(9);
       return;
     }
+    if (kind === 'plasma') return this.plasma(k, weapon, cells);
+
+    const guide = k.guide;
+    k.guide = null;                    // the guidance slot empties after every shot
+    let homing = null;
+    if (guide && !UNGUIDED.has(kind) && k.stock[guide] > 0) {
+      k.stock[guide]--;
+      const target = this.aimedAt(k);
+      if (guide === 'ballistic') {
+        const shot = solve(k, target, this.env, this.terrain, this.tanks, 0, [k.elevation]);
+        if (shot && shot.miss < 6) { k.heading = this.flightYaw = shot.heading; k.power = shot.power; }
+        else k.power = 100 + Math.random() * (topPower(k) - 100);
+      } else homing = { id: guide, target };
+    }
+    const s = launch(k), d = direction(k.heading, k.elevation);
     this.world.tanks.get(k).kick = 1;
-    if (weapon.kind === 'laser') return this.laser(s, d, weapon, k);
+    if (kind === 'laser') return this.laser(s, d, { ...weapon, dmg: weapon.dmg + weapon.boost * cells }, k);
+    const trigger = k.trigger && BORES.has(kind) && k.stock.trigger > 0;
+    if (trigger && !--k.stock.trigger) k.trigger = false;
     this.world.muzzleFlash(s.x, s.y, s.z, d);
     this.world.shake += 0.5;
     sound.fire();
     this.trail = [];
-    if (k.guided) { k.guided = false; s.seek = this.aimedAt(k); }
-    this.lead = this.addBody(s, k, weapon);
+    this.lead = this.addBody(s, k, weapon, { homing, trigger, leap: 0, start: s });
   }
 
   /** The living rival closest to where the gun points. */
@@ -223,21 +251,24 @@ export class Game {
   }
 
   stepBody(b) {
-    if (b.rolling !== undefined) return this.roll(b);
-    if (b.digging !== undefined) return this.burrow(b);
-    const rising = b.vy > 0;
-    if (b.seek?.alive && b.vy < 0) {
-      // steer so that the shell's landing point drifts onto the target
-      const t = Math.max(0.25, (b.y - b.seek.y) / Math.max(12, -b.vy)), ax = (b.seek.x - b.x) / t - b.vx, az = (b.seek.z - b.z) / t - b.vz;
-      const m = Math.min(1, 55 / (Math.hypot(ax, az) + 0.01));
-      b.vx += ax * m * STEP * 1.6; b.vz += az * m * STEP * 1.6;
+    if (b.fuse !== undefined) {        // a blast waiting its turn in a chain
+      if ((b.fuse -= STEP) <= 0) { b.dead = true; this.explode(b.x, b.y, b.z, b.blast, b.owner); }
+      return;
     }
-    for (const k of this.tanks) if (k.alive && k.deflect && k.shield > 0 && !(k === b.owner && b.age < 1)) {
+    if (b.hold > 0) {                  // a warhead still in the barrel
+      if ((b.hold -= STEP) <= 0) { b.mesh.visible = true; sound.fire(); this.world.muzzleFlash(b.x, b.y, b.z, direction(b.owner.heading, b.owner.elevation)); }
+      return;
+    }
+    if (b.rolling !== undefined) return this.roll(b);
+    if (b.digging !== undefined) return this.dig(b);
+    if (b.boring) return this.bore(b);
+    const rising = b.vy > 0;
+    if (b.homing) this.home(b);
+    for (const k of this.tanks) if (k.alive && k.shield > 0 && GEAR[k.shieldType]?.push && !(k === b.owner && b.age < 1)) {
       const dx = b.x - k.x, dy = b.y - k.y - 1.5, dz = b.z - k.z, d = Math.hypot(dx, dy, dz);
-      if (d < 11) {
-        const f = 260 * STEP * (1.2 - d / 11) / d;
-        b.vx += dx * f; b.vy += dy * f; b.vz += dz * f;
-        k.shield = Math.max(0, k.shield - 25 * STEP);
+      if (d < 13 && dy > 0) {          // upward only, so a fast shell still punches through
+        b.vy += 330 * STEP * (1.2 - d / 13);
+        this.wear(k, 30 * STEP);
         this.world.tanks.get(k).dome.material.uniforms.hot.value = 0.6;
       }
     }
@@ -246,10 +277,10 @@ export class Game {
     if (b.weapon.kind === 'mirv' && !b.child && rising && b.vy <= 0) {
       b.dead = true;
       sound.clank();
-      const h = Math.hypot(b.vx, b.vz) || 1;
-      for (let i = -2; i <= 2; i++) {
-        const side = i * 5.5, along = Math.abs(i) * -2.5;
-        const c = this.addBody(b, b.owner, b.weapon, { child: true, vx: b.vx + (-b.vz / h) * side + (b.vx / h) * along, vz: b.vz + (b.vx / h) * side + (b.vz / h) * along });
+      const h = Math.atan2(b.vx, b.vz), { heads, spread } = b.weapon;
+      for (let i = 0; i < heads; i++) {                   // one in the middle, the rest in a ring
+        const a = h + (i / (heads - 1)) * 6.283, s = i ? spread : 0;
+        const c = this.addBody(b, b.owner, b.weapon, { child: true, vx: b.vx + Math.sin(a) * s, vz: b.vz + Math.cos(a) * s });
         if (!i) this.lead = c;
       }
       return;
@@ -258,57 +289,139 @@ export class Game {
     if (hit) this.land(b, hit);
   }
 
+  /** Guidance. Each kind points the shell straight once its own condition is met. */
+  home(b) {
+    const g = b.homing, toward = (t, v) => {
+      const dx = t.x - b.x, dy = t.y + 1.6 - b.y, dz = t.z - b.z, d = Math.hypot(dx, dy, dz) || 1;
+      b.vx = dx / d * v; b.vy = dy / d * v; b.vz = dz / d * v;
+    };
+    if (g.id === 'heat') {
+      g.lock = g.lock || this.living().find(k => k !== b.owner && Math.hypot(k.x - b.x, k.y + 1.6 - b.y, k.z - b.z) < 16);
+      if (g.lock) toward(g.lock, Math.max(35, Math.hypot(b.vx, b.vy, b.vz)));
+      return;
+    }
+    const t = g.target;
+    if (!t?.alive) return;
+    const above = b.y - t.y - 1.6, gap = flat(b, t), v = Math.max(40, Math.hypot(b.vx, b.vy, b.vz));
+    if (g.id === 'horz') {
+      if (g.was !== undefined && Math.sign(above) !== Math.sign(g.was)) g.on = true;
+      g.was = above;
+      if (g.on) { b.y = t.y + 1.6; toward(t, v); }
+    } else if (g.id === 'vert') {
+      if (above > 0 && gap < 3 || (g.was < 7 && gap > g.was && above > 0)) g.on = true;   // right over it, or as near as it will get
+      g.was = gap;
+      if (g.on) { b.vx = (t.x - b.x) * 6; b.vz = (t.z - b.z) * 6; b.vy = -v; }
+    } else if (b.vy < 0 || g.on) { g.on = true; toward(t, v); }
+  }
+
+  /** A shell meets a raised shield. True when the shield dealt with it. */
+  parry(b, k) {
+    const g = GEAR[k.shieldType], w = b.weapon;
+    if (w.pierce || b.trigger || !(g.stop || g.bounce) || (!g.sure && Math.random() < 0.1)) return false;
+    this.focus = { x: k.x, y: k.y, z: k.z };
+    this.world.tanks.get(k).dome.material.uniforms.hot.value = 1;
+    sound.clank();
+    this.wear(k, 5 + w.dmg * 0.2);
+    if (g.stop) { b.dead = true; return true; }
+    const n = { x: b.x - k.x, y: b.y - k.y - 1.6, z: b.z - k.z }, l = Math.hypot(n.x, n.y, n.z) || 1, into = (b.vx * n.x + b.vy * n.y + b.vz * n.z) / l;
+    for (const c of ['x', 'y', 'z']) {
+      b['v' + c] = (b['v' + c] - 2 * Math.min(0, into) * n[c] / l) * 0.75;
+      b[c] += n[c] / l * (DOME + 0.4 - l);
+    }
+    b.homing = null;
+    return true;
+  }
+
+  wear(k, amount) { k.shield -= amount; if (k.shield <= 0) { k.shield = 0; k.shieldType = null; } }
+
   land(b, hit) {
-    const w = b.weapon, t = this.terrain, kind = b.child && w.kind !== 'mirv' ? 'blast' : w.kind;
+    const w = b.weapon, t = this.terrain, kind = w.kind;
     if (hit === 'gone') { b.dead = true; return; }
     if (hit === 'water') {
       b.dead = true;
       this.focus = { x: b.x, y: 1, z: b.z };
       this.world.splash(b.x, b.z, w.r > 16 ? 14 : 5); sound.splash();
-      if (w.r > 16 && w.dmg) this.explode(b.x, 0.5, b.z, w, b.owner);
-      return;
+      if (w.r > 16 && w.dmg && (kind !== 'mirv' || b.child)) this.explode(b.x, 0.5, b.z, { ...w, r: w.burst || w.r }, b.owner);
+      return this.leapOn(b);
     }
-    if (hit === 'ground') b.y = t.heightAt(b.x, b.z);
+    if (hit.shield > 0 && hit !== b.owner && this.parry(b, hit)) { if (b.dead) this.leapOn(b); return; }
+    if (hit === 'ground' && t.heightAt(b.x, b.z) - b.y < 3) b.y = t.heightAt(b.x, b.z);   // deeper than that, it was fired from under the earth
     this.focus = { x: b.x, y: b.y, z: b.z };
+    if (kind === 'mirv' && !b.child) { b.dead = true; return this.fizzle(b); }
     if (kind === 'roll' && hit === 'ground') { b.rolling = 0; b.vy = 0; b.vx *= 0.3; b.vz *= 0.3; sound.thud(); return; }
-    if (kind === 'burrow' && hit === 'ground') { b.digging = 0; b.mesh.visible = false; sound.thud(); return; }
-    if (kind === 'hop') {
-      b.hops = (b.hops || 0) + 1;
-      this.explode(b.x, b.y, b.z, w, b.owner);
-      if (b.hops < 3) { b.vy = Math.max(17, Math.abs(b.vy) * 0.5); b.vx *= 0.6; b.vz *= 0.6; b.y += 3; return; }
-      b.dead = true; return;
-    }
+    if (hit === 'ground' && BORES.has(kind) && !b.trigger) { b.boring = true; b.mesh.visible = false; sound.thud(); return; }
+    this.burst(b, hit);
+  }
+
+  /** Shells keep going a little way into the ground, and can come out of the far side of a thin ridge. */
+  bore(b) {
+    const f = Math.exp(-22 * STEP);
+    b.vx *= f; b.vy *= f; b.vz *= f;
+    b.x += b.vx * STEP; b.y += b.vy * STEP; b.z += b.vz * STEP; b.age += STEP;
+    const hit = contact(b, this.terrain, this.tanks, b.owner);
+    if (!hit && this.terrain.inside(b.x, b.z)) { b.boring = false; b.mesh.visible = true; return; }
+    if (hit !== 'ground' || Math.hypot(b.vx, b.vy, b.vz) < 10 || b.y < 0.5) this.burst(b, hit === 'ground' ? 'buried' : hit);
+  }
+
+  fizzle(b) {
+    sound.thud();
+    for (let i = 0; i < 14; i++) this.world.chip(b.x, b.y + 0.5, b.z, 7, 0.15, this.world.theme.soil[1]);
+  }
+
+  burst(b, hit) {
+    const w = b.weapon, t = this.terrain, kind = w.kind, top = Math.max(b.y, t.heightAt(b.x, b.z));
     b.dead = true;
-    if (kind === 'dig') {
-      t.drill(b.x, b.z, w.r, w.depth);
-      this.explode(b.x, Math.max(2, b.y - w.depth * 0.5), b.z, w, b.owner, b.y);
+    this.focus = { x: b.x, y: b.y, z: b.z };
+    if (kind === 'dig' || kind === 'hog') {
+      if (hit !== 'ground' && kind === 'dig') return this.fizzle(b);      // Sandhogs dive under the tank instead
+      sound.thud();
+      for (let i = 0; i < w.heads; i++) {
+        const c = this.addBody(b, b.owner, w, { child: true, dead: false, digging: 0, way: (i / w.heads) * 6.283 + Math.random() });
+        c.mesh.visible = false;
+        if (!i) this.lead = c;
+      }
     } else if (kind === 'pile' || kind === 'mud') {
-      if (kind === 'pile') t.pile(b.x, b.z, w.r, w.height); else t.fill(b.x, b.z, w.r, b.y + 3);
+      if (kind === 'pile') t.ball(b.x, b.y, b.z, w.r); else t.fill(b.x, b.z, w.r, top + 2);
       this.world.shake += 1; sound.boom(12); sound.thud();
+      this.focus.r = w.r;
       for (let i = 0; i < 90; i++) {
         const a = Math.random() * 6.283, s = Math.random() * w.r;
         this.world.soft(this.world.smoke, b.x + Math.cos(a) * s, b.y + 3, b.z + Math.sin(a) * s, { vx: Math.cos(a) * 5, vy: Math.random() * 9, vz: Math.sin(a) * 5, size: [2, 7], span: 1.8, colour: [this.world.theme.soil[1]], alpha: 0.5 });
         this.world.chip(b.x, b.y + 5, b.z, 16, 0.3, this.world.theme.soil[i % 2]);
       }
-    } else if (kind === 'strip') {
-      this.explode(b.x, b.y, b.z, w, b.owner);
+    } else if (kind === 'settle') {
+      t.moving = true; this.world.shake += 2; sound.boom(12);
     } else if (kind === 'tracer') {
-      sound.thud();
-      for (let i = 0; i < 14; i++) this.world.chip(b.x, b.y + 0.5, b.z, 7, 0.15, this.world.theme.soil[1]);
+      this.fizzle(b);
     } else if (kind === 'fire') {
-      this.world.explosion(b.x, b.y, b.z, 5); sound.boom(6); this.world.clearScenery(b.x, b.z, 6);
-      for (let i = 0; i < w.drops; i++) {
+      // Fuel that goes off underground spreads less.
+      const deep = clamp((top - b.y) / 4, 0, 0.6), drops = Math.round(w.drops * (1 - deep));
+      this.world.explosion(b.x, top, b.z, 5); sound.boom(6); this.world.clearScenery(b.x, b.z, 6);
+      for (let i = 0; i < drops; i++) {
         const a = Math.random() * 6.283, d = Math.random() * w.r;
         this.flames.push({ x: b.x + Math.cos(a) * d, z: b.z + Math.sin(a) * d, vx: Math.cos(a) * d, vz: Math.sin(a) * d, life: 0, span: 3 + Math.random() * 2, owner: b.owner });
       }
-    } else {
-      this.explode(b.x, b.y, b.z, w, b.owner);
-      if (kind === 'cluster') for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * 6.283 + Math.random() * 0.5, s = 7 + Math.random() * 9;
-        const c = this.addBody({ x: b.x, y: b.y + 3, z: b.z, vx: Math.cos(a) * s, vy: 20 + Math.random() * 10, vz: Math.sin(a) * s, age: 1 }, b.owner, w, { child: true });
-        if (!i) this.lead = c;
+    } else if (kind === 'funky') {
+      const blast = () => ({ r: w.burst, dmg: w.dmg, tint: `hsl(${Math.floor(Math.random() * 360)},95%,55%)` });
+      this.explode(b.x, b.y, b.z, blast(), b.owner, top);
+      this.focus.r = w.r * 0.5;
+      for (let i = 1; i < w.bursts; i++) {
+        const a = Math.random() * 6.283, d = Math.sqrt(Math.random()) * (w.r - w.burst), x = b.x + Math.cos(a) * d, z = b.z + Math.sin(a) * d, y = t.heightAt(x, z);
+        if (y > 0) this.addBody({ x, y, z, vx: 0, vy: 1, vz: 0, age: 1 }, b.owner, w, { child: true, fuse: 0.12 + i * 0.13, blast: blast() }).mesh.visible = false;
       }
+    } else if (kind === 'leap') {
+      this.explode(b.x, b.y, b.z, { ...w, r: w.steps[b.leap] }, b.owner, top);
+      this.leapOn(b);
+    } else {
+      this.explode(b.x, b.y, b.z, w, b.owner, top);
     }
+  }
+
+  /** LeapFrog: once one warhead is done, the next leaves the gun on the same aim. */
+  leapOn(b) {
+    if (b.weapon.kind !== 'leap' || b.leap >= 2) return;
+    this.lead = this.addBody(b.start, b.owner, b.weapon, { start: b.start, trigger: b.trigger, homing: b.homing && { id: b.homing.id, target: b.homing.target }, leap: b.leap + 1, hold: 0.9 });
+    this.lead.mesh.visible = false;
   }
 
   roll(b) {
@@ -320,29 +433,50 @@ export class Game {
     b.y = this.terrain.heightAt(b.x, b.z) + 0.6;
     if (b.y < 0.6) return this.land(b, 'water');
     const hit = contact({ ...b, age: 1 }, this.terrain, this.tanks, null);
+    if (hit?.shield > 0 && b.rolling < 7) {              // rolls off a shield and carries on
+      const d = flat(b, hit) || 1, nx = (b.x - hit.x) / d, nz = (b.z - hit.z) / d;
+      b.x = hit.x + nx * (DOME + 0.3); b.z = hit.z + nz * (DOME + 0.3);
+      b.vx = nx * 9 - nz * 5; b.vz = nz * 9 + nx * 5;
+      this.world.tanks.get(hit).dome.material.uniforms.hot.value = 1;
+      return;
+    }
     if ((hit && hit !== 'ground') || b.rolling > 7 || (b.rolling > 0.7 && Math.hypot(b.vx, b.vz) < 1.6)) {
       b.dead = true;
       this.explode(b.x, b.y, b.z, b.weapon, b.owner);
     }
   }
 
-  /** Tunnel toward the nearest rival, leaving a trench, then go off. */
-  burrow(b) {
+  /** One tunnelling warhead. Diggers wander; Sandhogs make for a tank in reach and go off under it. */
+  dig(b) {
+    const w = b.weapon, hog = w.kind === 'hog';
     b.digging += STEP;
-    const prey = this.living().filter(k => k !== b.owner && flat(k, b) < 65).sort((a, c) => flat(a, b) - flat(c, b))[0];
-    const d = prey ? flat(prey, b) : 0;
-    if (!prey || d < 2 || b.digging > 3.2) {
+    const prey = hog && this.living().filter(k => flat(k, b) < w.reach).sort((a, c) => flat(a, b) - flat(c, b))[0];
+    if (prey && flat(prey, b) < 1.6) {
       b.dead = true;
-      if (prey && d < 6) b.y = prey.y;
-      return this.explode(b.x, b.y, b.z, b.weapon, b.owner);
+      return this.explode(prey.x, prey.y - 0.5, prey.z, { r: 3.4, dmg: w.dmg, under: true }, b.owner, prey.y);
     }
-    b.x += (prey.x - b.x) / d * 24 * STEP; b.z += (prey.z - b.z) / d * 24 * STEP;
+    if (b.digging > (hog ? w.reach / 16 + 0.4 : w.life)) { b.dead = true; return; }
+    if (prey) b.way = Math.atan2(prey.x - b.x, prey.z - b.z) + Math.sin(b.digging * 9 + b.way) * 0.3;
+    else b.way += (Math.random() - 0.5) * 0.35;
+    b.x += Math.sin(b.way) * 16 * STEP; b.z += Math.cos(b.way) * 16 * STEP;
     b.y = this.terrain.heightAt(b.x, b.z) - 2;
-    if ((b.puffAt = (b.puffAt || 0) + STEP) > 0.06) {
+    if (b.y < -1.5) { b.dead = true; return; }
+    if ((b.puffAt = (b.puffAt || 0) + STEP) > 0.08) {
       b.puffAt = 0;
-      this.terrain.drill(b.x, b.z, 3, 0.9);
-      for (let i = 0; i < 4; i++) this.world.chip(b.x, b.y + 2.5, b.z, 9, 0.25, this.world.theme.soil[i % 2]);
-      this.world.shake = Math.max(this.world.shake, 0.4);
+      this.terrain.drill(b.x, b.z, 2.6, 1.3);
+      for (let i = 0; i < 2; i++) this.world.chip(b.x, b.y + 2.5, b.z, 9, 0.25, this.world.theme.soil[i % 2]);
+      this.world.shake = Math.max(this.world.shake, 0.3);
+    }
+  }
+
+  plasma(k, w, cells) {
+    const r = w.r + (w.full - w.r) * cells / 9;
+    sound.zap();
+    this.world.plasma(k.x, k.y, k.z, r);
+    this.focus.r = r;
+    for (const o of this.living()) if (o !== k) {
+      const d = Math.max(0, Math.hypot(o.x - k.x, o.y - k.y, o.z - k.z) - BODY);
+      if (d < r) this.hurt(o, w.dmg * (1 - (d / r) ** 3), k);
     }
   }
 
@@ -358,28 +492,30 @@ export class Game {
         this.terrain.carve(x, y, z, 2.2);
         this.world.soft(this.world.fire, x, y + 1, z, { vy: 6, size: [2, 1], span: 0.6, colour: ['#ffb070', '#c02a05'], glow: 2 });
       }
-      for (const k of this.living()) if (k !== owner && !struck.has(k) && Math.hypot(k.x - x, k.y + 1.6 - y, k.z - z) < w.r) { struck.add(k); this.focus = { x: k.x, y: k.y, z: k.z }; this.hurt(k, w.dmg, owner); }
+      for (const k of this.living()) if (k !== owner && !struck.has(k) && Math.hypot(k.x - x, k.y + 1.6 - y, k.z - z) < w.r) { struck.add(k); this.focus = { x: k.x, y: k.y, z: k.z }; if (!(k.shield > 0 && GEAR[k.shieldType].laserproof)) this.hurt(k, w.dmg, owner, true); }
     }
     this.world.clearScenery(owner.x + d.x * 8, owner.z + d.z * 8, 2);
   }
 
   explode(x, y, z, w, owner, surface = y) {
-    this.world.explosion(x, Math.max(y, surface - 2), z, w.r);
+    this.world.explosion(x, Math.max(y, surface - 2), z, w.r, w.tint);
     this.terrain.carve(x, y, z, w.r);
     this.world.clearScenery(x, z, w.r);
     sound.boom(w.r);
     if (this.mode === 'flight') this.focus = { x, y: Math.max(y, 1), z, r: w.r };
     if (w.dmg) for (const k of this.living()) {
       const d = Math.max(0, Math.hypot(k.x - x, k.y + 1.6 - y, k.z - z) - BODY);
-      if (d < w.r) this.hurt(k, w.dmg * (1 - (d / w.r) ** 1.4), owner);
+      if (d < w.r) this.hurt(k, w.dmg * (1 - (d / w.r) ** 1.4), owner, w.under);
     }
   }
 
-  hurt(k, amount, by) {
+  /** `through` means shields do not help: falls, lasers, charges set off underneath. */
+  hurt(k, amount, by, through) {
     if (amount < 0.5 || !k.alive) return;
-    if (k.shield > 0) {
+    if (k.shield > 0 && !through) {
       const soak = Math.min(k.shield, amount);
       k.shield -= soak; amount -= soak;
+      if (k.shield <= 0) k.shieldType = null;
       this.world.tanks.get(k).dome.material.uniforms.hot.value = 1;
       sound.clank();
       if (amount < 0.5) return;
@@ -391,16 +527,20 @@ export class Game {
     this.ui.damage(k, amount);
   }
 
+  /** Shields and batteries act now and are used up. Guidance, triggers and parachutes are switches. */
   useGear(k, id) {
     const g = GEAR[id];
     if (!(k.stock[id] > 0)) return;
-    if (id === 'battery') { if (k.hp >= 100) return; k.hp = Math.min(100, k.hp + 20); }
-    else if (g.absorb) { if (k.shield > 0) return; k.shield = g.absorb; k.deflect = !!g.push; }
-    else if (id === 'guidance') { if (k.guided) return; k.guided = true; }
+    if (g.guide) k.guide = k.guide === id ? null : id;
+    else if (id === 'trigger') k.trigger = !k.trigger;
+    else if (id === 'parachute') k.packed = !k.packed;
+    else if (id === 'battery') { if (k.hp >= 100) return; k.hp = Math.min(100, k.hp + 10); k.stock[id]--; }
+    else if (isShield(g)) { if (k.shieldType === id && k.shield >= g.absorb) return; k.shield = g.absorb; k.shieldType = id; k.stock[id]--; }
     else return;
-    k.stock[id]--;
     sound.clank();
   }
+
+  fallDamage(drop) { return Math.max(0, (drop - 5) * 3); }
 
   /** Drive with fuel. turn and go are -1..1. Returns false when stuck. */
   drive(k, turn, go, dt) {
@@ -413,7 +553,7 @@ export class Game {
     if (h < 1.2 || (ahead - k.y) / 1.5 > 1.05) return false;
     if (this.tanks.some(o => o !== k && flat(o, { x, z }) < BODY * 2)) return false;
     k.x = x; k.z = z; if (h > k.y) k.y = h;
-    k.stock.fuel = Math.max(0, k.stock.fuel - Math.abs(step) * 2);
+    k.stock.fuel = Math.max(0, k.stock.fuel - Math.abs(step) / PX * (1 + 2 * Math.max(0, (ahead - k.y) / 1.5)));
     if (Math.random() < dt * 18) this.world.soft(this.world.smoke, x - d.x * 3 * go, h + 0.6, z - d.z * 3 * go, { vy: 1.5, size: [1, 3.5], span: 1, colour: [this.world.theme.soil[1]], alpha: 0.35 });
     return true;
   }
@@ -445,7 +585,7 @@ export class Game {
         this.waiting.splice(this.waiting.indexOf(w), 1);
         if (this.trail?.length) {
           this.active.last = this.trail.slice(-3);
-          if (WEAPONS[this.active.weapon].kind === 'tracer') this.world.setDots(this.world.trailDots, this.trail, 5, this.active.colour);
+          if (this.trailKept) this.world.setDots(this.world.trailDots, this.trail, 5, this.active.colour);
         }
         this.trail = null;
         w.done();
@@ -483,14 +623,14 @@ export class Game {
     k.buried = false;
     if (k.y > h + 0.05) {
       if (!k.vy) k.fallFrom = k.y;
-      if (!k.floating && k.stock.chute > 0 && k.fallFrom - h > 6) { k.floating = true; k.stock.chute--; }
+      if (!k.floating && k.stock.parachute > 0 && !k.packed && this.fallDamage(k.fallFrom - h) > 5) { k.floating = true; k.stock.parachute--; }
       k.vy = k.floating ? 8 : (k.vy || 0) + 36 * dt;
       k.y -= k.vy * dt;
     }
     if (k.y <= h + 0.05) {
       if (k.vy) {
-        const fell = k.fallFrom - h;
-        if (!k.floating && fell > 5) { this.hurt(k, (fell - 5) * 3, this.active); sound.thud(); }
+        const harm = this.fallDamage(k.fallFrom - h);
+        if (!k.floating && harm > 0) { this.hurt(k, harm, this.active, true); sound.thud(); }
         k.vy = 0; k.floating = false;
       }
       k.y = h;

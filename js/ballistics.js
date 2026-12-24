@@ -6,6 +6,7 @@ export const GRAVITY = 32;
 export const MAX_SPEED = 112;     // at power 1000
 export const STEP = 1 / 90;
 export const BODY = 2.4;          // radius of a tank
+export const DOME = 4.6;          // radius of a raised shield
 
 /** Power is capped by health: a battered tank cannot shoot as far. */
 export const topPower = k => Math.max(100, Math.round(k.hp) * 10);
@@ -25,7 +26,8 @@ export function stepShell(s, env) {
 export function contact(s, terrain, tanks, owner) {
   for (const k of tanks) {
     if (!k.alive || (k === owner && s.age < 0.5)) continue;
-    if ((s.x - k.x) ** 2 + (s.y - k.y - 1.6) ** 2 + (s.z - k.z) ** 2 < (BODY + 0.5) ** 2) return k;
+    const r = k.shield > 0 && k !== owner ? DOME : BODY + 0.5;     // your own shield lets your own shells through
+    if ((s.x - k.x) ** 2 + (s.y - k.y - 1.6) ** 2 + (s.z - k.z) ** 2 < r * r) return k;
   }
   const h = terrain.heightAt(s.x, s.z);
   if (s.y <= h && h > 0) return 'ground';
