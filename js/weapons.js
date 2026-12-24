@@ -40,7 +40,6 @@ export const WEAPONS = {
   tonofdirt:    { name: 'Ton of Dirt', arms: 1, price: 6750, pack: 2, kind: 'pile', r: px(70), dmg: 0, about: 'Drops a hill.' },
   liquiddirt:   { name: 'Liquid Dirt', arms: 2, price: 5000, pack: 10, kind: 'mud', r: 18, dmg: 0, about: 'Runs into holes and sets level.' },
   dirtcharge:   { name: 'Dirt Charge', arms: 1, price: 5000, pack: 5, kind: 'wedge', r: 26, half: 32, height: 10, dmg: 0, about: 'Throws a wedge of earth out in front of your turret.' },
-  disrupter:    { name: 'Earth Disrupter', arms: 0, price: 5000, pack: 10, kind: 'settle', useless: true, r: 0, dmg: 0, about: 'Makes hanging earth fall. The ground here never hangs, so it does nothing much.' },
   plasma:       { name: 'Plasma Blast', arms: 3, price: 9000, pack: 5, kind: 'plasma', energy: true, r: px(10), full: px(75), dmg: 120, about: 'Radiation in a ring around your own tank. More batteries, wider ring.' },
   laser:        { name: 'Laser', arms: 2, price: 5000, pack: 5, kind: 'laser', energy: true, r: 3, dmg: 20, boost: 10, about: 'Dead straight, through hills, shields and all. More batteries, more damage.' },
 };
@@ -75,7 +74,7 @@ export const UNGUIDED = new Set(['mirv', 'riot', 'wedge', 'plasma', 'laser']);
 
 export const isShield = g => !!g?.absorb;
 export const priceOf = (item, roundsLeft) => item.price * (item.perRound ? roundsLeft : 1);
-export const onSale = (item, options) => item.arms <= (options.arms ?? 4) && (!item.useless || options.useless);
+export const onSale = (item, options) => item.arms <= (options.arms ?? 4);
 export function addStock(stock, id, packs = 1) {
   const item = WEAPONS[id] || GEAR[id], units = item.units || 1;
   stock[id] = Math.min(MOST * units, (stock[id] || 0) + packs * item.pack * units);

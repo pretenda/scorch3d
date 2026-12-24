@@ -487,8 +487,6 @@ export class Game {
         this.world.soft(this.world.smoke, b.x + Math.cos(a) * s, b.y + 3, b.z + Math.sin(a) * s, { vx: Math.cos(a) * 5, vy: Math.random() * 9, vz: Math.sin(a) * 5, size: [2, 7], span: 1.8, colour: [this.world.theme.soil[1]], alpha: 0.5 });
         this.world.chip(b.x, b.y + 5, b.z, 16, 0.3, this.world.theme.soil[i % 2]);
       }
-    } else if (kind === 'settle') {
-      t.moving = true; this.world.shake += 2; sound.boom(12);
     } else if (kind === 'tracer') {
       this.fizzle(b);
     } else if (kind === 'fire') {

@@ -37,7 +37,7 @@ export function cleanTank(raw) {
 
 export function cleanOptions(o) {
   return { rounds: num(o?.rounds, 1, 100), cash: num(o?.cash, 0), interest: num(o?.interest, 0, 1), wind: num(o?.wind, 0, 50), gravity: num(o?.gravity, 0.1, 5),
-    arms: num(o?.arms, 0, 4), useless: !!o?.useless, guide: ['off', 'short', 'full'].includes(o?.guide) ? o.guide : 'short' };
+    arms: num(o?.arms, 0, 4), guide: ['off', 'short', 'full'].includes(o?.guide) ? o.guide : 'short' };
 }
 
 /** Where somebody is aiming. Sent many times a turn, so only what changes. */
