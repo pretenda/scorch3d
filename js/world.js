@@ -481,7 +481,17 @@ export class World {
     const m = new THREE.Mesh(new THREE.CapsuleGeometry(size * 0.5, size * 1.5, 4, 10), new THREE.MeshStandardMaterial({ color: '#4a4c42', roughness: 0.45, metalness: 0.7 }));
     m.castShadow = true; this.scene.add(m); this.shells.push(m); return m;
   }
-  removeShell(m) { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); this.shells = this.shells.filter(s => s !== m); }
+  /** A roller: a steel ball with two raised bands, so you can see it turn. */
+  addBall(r) {
+    const band = () => new THREE.TorusGeometry(r, r * 0.09, 8, 32);
+    const m = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 20), new THREE.MeshStandardMaterial({ color: '#4a4c42', roughness: 0.45, metalness: 0.7 }));
+    const trim = new THREE.MeshStandardMaterial({ color: '#d9822b', roughness: 0.6, metalness: 0.3 });
+    m.add(new THREE.Mesh(band(), trim), new THREE.Mesh(band().rotateY(Math.PI / 2), trim));
+    m.castShadow = true; this.scene.add(m); this.shells.push(m); return m;
+  }
+  /** Roll a ball along the ground. x and z are how far it turns that way, in radians. */
+  spin(mesh, x, z) { const a = Math.hypot(x, z); if (a) mesh.rotateOnWorldAxis(new THREE.Vector3(z / a, 0, -x / a), a); }
+  removeShell(m) { this.scene.remove(m); m.traverse(o => { o.geometry.dispose(); o.material.dispose(); }); this.shells = this.shells.filter(s => s !== m); }
 
   /** Turn a shell nose-first along its velocity. */
   point(mesh, x, y, z) { mesh.quaternion.setFromUnitVectors(UP, new THREE.Vector3(x, y, z).normalize()); }

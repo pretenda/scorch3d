@@ -346,7 +346,8 @@ export class Game {
 
   addBody(s, owner, weapon, extra = {}) {
     const b = { ...s, owner, weapon, dead: false, ...extra };
-    b.mesh = this.world.addShell(extra.child ? 0.5 : weapon.r > 16 ? 1.3 : 0.75);
+    if (weapon.kind === 'roll') b.mesh = this.world.addBall(b.radius = 0.35 + weapon.r * 0.045);
+    else b.mesh = this.world.addShell(extra.child ? 0.5 : weapon.r > 16 ? 1.3 : 0.75);
     this.bodies.push(b);
     return b;
   }
@@ -531,8 +532,8 @@ export class Game {
     const f = 1 - 0.7 * STEP;
     b.vx = (b.vx + s.x * 42 * STEP) * f; b.vz = (b.vz + s.z * 42 * STEP) * f;
     b.x += b.vx * STEP; b.z += b.vz * STEP;
-    b.y = this.terrain.heightAt(b.x, b.z) + 0.6;
-    if (b.y < 0.6) return this.land(b, 'water');
+    b.y = this.terrain.heightAt(b.x, b.z) + b.radius;
+    if (b.y < b.radius) return this.land(b, 'water');
     const hit = contact({ ...b, age: 1 }, this.terrain, this.tanks, null);
     if (hit?.shield > 0 && b.rolling < 7) {              // rolls off a shield and carries on
       const d = flat(b, hit) || 1, nx = (b.x - hit.x) / d, nz = (b.z - hit.z) / d;
@@ -666,7 +667,7 @@ export class Game {
     for (; this.lag >= TICK; this.lag -= TICK) this.tick(TICK);
     for (const b of this.bodies) {
       b.mesh.position.set(b.x, b.y, b.z);
-      if (b.rolling !== undefined) b.mesh.rotation.x += dt * 12;
+      if (b.rolling !== undefined) this.world.spin(b.mesh, b.vx * dt / b.radius, b.vz * dt / b.radius);
       else this.world.point(b.mesh, b.vx, b.vy, b.vz);
       if (b.digging === undefined) this.world.soft(this.world.smoke, b.x, b.y, b.z, { size: [0.7, 2.6], span: 1.3, colour: ['#e8e4dc', '#b9b5ae'], alpha: 0.34 });
     }
