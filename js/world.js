@@ -31,6 +31,7 @@ export class World {
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.5, 5000);
     this.view = { x: 0, y: 15, z: 0, yaw: 0, pitch: 0.4, dist: 260 };
     this.goal = { ...this.view };
+    this.covered = 0; this.shift = 0;   // pixels of the view hidden by controls, and how far the picture has slid up for them
     this.shake = 0; this.glare = 0; this.time = 0;
     this.tanks = new Map();
     this.shells = []; this.beams = [];
@@ -621,6 +622,9 @@ export class World {
     this.camera.position.set(x + j(), y + j(), z + j());
     this.camera.lookAt(v.x, v.y, v.z);
     this.sky.position.copy(this.camera.position);
+    this.shift = lerp(this.shift, this.covered * 0.3, 1 - Math.exp(-dt * 6));
+    if (this.shift > 0.5) this.camera.setViewOffset(innerWidth, innerHeight, 0, this.shift, innerWidth, innerHeight);
+    else if (this.camera.view?.enabled) this.camera.clearViewOffset();
   }
 
   render() { this.renderer.render(this.scene, this.camera); }
