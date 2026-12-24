@@ -44,6 +44,14 @@ export const WEAPONS = {
   laser:        { name: 'Laser', arms: 2, price: 5000, pack: 5, kind: 'laser', energy: true, r: 3, dmg: 20, boost: 10, about: 'Dead straight, through hills, shields and all. More batteries, more damage.' },
 };
 
+/** What a dying tank sets off on top of itself, and how often. The odds follow what players of the
+ *  original have seen: nuclear blasts and beams most, then funky bombs, napalm and burrowing sparks. */
+export const DEATHS = { babynuke: 3, laser: 3, nuke: 2, funkybomb: 2, napalm: 2, digger: 2, missile: 1, dirtball: 1 };
+export function deathWeapon(roll) {
+  let n = roll * Object.values(DEATHS).reduce((a, b) => a + b);
+  return Object.keys(DEATHS).find(id => (n -= DEATHS[id]) < 0);
+}
+
 // absorb = damage a shield soaks up before it goes (ours).
 export const GEAR = {
   heat:       { name: 'Heat Guidance', arms: 2, price: 10000, pack: 6, guide: true, about: 'Turns straight for any rival the shell passes close to.' },

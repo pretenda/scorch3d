@@ -1,7 +1,7 @@
 // Match rules: turns, shells in flight, damage, money. Drawing goes through World, controls through UI.
 import { Terrain, SHAPE_NAMES, HALF } from './terrain.js';
 import { World, THEMES } from './world.js';
-import { WEAPONS, GEAR, PLAIN, PX, BORES, UNGUIDED, isShield, startingStock } from './weapons.js';
+import { WEAPONS, GEAR, PLAIN, PX, BORES, UNGUIDED, isShield, startingStock, deathWeapon } from './weapons.js';
 import { Fuel } from './fuel.js';
 import { launch, stepShell, contact, forecast, topPower, STEP, BODY, DOME, GRAVITY } from './ballistics.js';
 import { planTurn, shopFor, solve } from './ai.js';
@@ -226,6 +226,7 @@ export class Game {
     await this.quiet();
   }
 
+  /** A finished tank sets off one of the weapons, with its full effect, right where it stands. */
   async demolish(out, by, seed, live) {
     out.alive = false;
     this.focus = { x: out.x, y: out.y, z: out.z };
@@ -234,7 +235,11 @@ export class Game {
     if (!live()) return;
     this.luck = makeRng(seed);
     this.world.wreck(out);
-    this.explode(out.x, out.y + 1.2, out.z, { r: 8, dmg: 28 }, by);
+    const w = WEAPONS[deathWeapon(this.luck())], y = out.y + 1.2;
+    this.world.explosion(out.x, y, out.z, 5); sound.boom(5);      // the tank itself; only for show
+    if (w.kind === 'laser') this.laser({ x: out.x, y: y + 150, z: out.z }, { x: 0, y: -1, z: 0 }, w, by, 156);      // straight down out of the sky
+    else this.burst({ x: out.x, y, z: out.z, vx: 0, vy: 0, vz: 0, age: 1, owner: by, weapon: w }, 'ground');
+    this.focus.r = this.focus.r || w.r;
     await this.quiet();
   }
 
@@ -580,12 +585,12 @@ export class Game {
     }
   }
 
-  laser(s, d, w, owner) {
+  laser(s, d, w, owner, length = 300) {
     sound.zap();
-    this.world.beam(s, d, 300);
+    this.world.beam(s, d, length);
     this.world.shake += 0.8;
     const struck = new Set();
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < length; i++) {
       const x = s.x + d.x * i, y = s.y + d.y * i, z = s.z + d.z * i;
       if (!this.terrain.inside(x, z)) break;
       if (i % 2 === 0 && y < this.terrain.heightAt(x, z)) {
@@ -594,7 +599,7 @@ export class Game {
       }
       for (const k of this.living()) if (k !== owner && !struck.has(k) && Math.hypot(k.x - x, k.y + 1.6 - y, k.z - z) < w.r) { struck.add(k); this.focus = { x: k.x, y: k.y, z: k.z }; if (!(k.shield > 0 && GEAR[k.shieldType].laserproof)) this.hurt(k, w.dmg, owner, true); }
     }
-    this.world.clearScenery(owner.x + d.x * 8, owner.z + d.z * 8, 2);
+    this.world.clearScenery(s.x + d.x * 3, s.z + d.z * 3, 2);
   }
 
   explode(x, y, z, w, owner, surface = y) {
@@ -612,7 +617,7 @@ export class Game {
 
   /** `through` means shields do not help: falls, lasers, charges set off underneath. */
   hurt(k, amount, by, through) {
-    if (amount < 0.5 || !k.alive) return;
+    if (amount < 0.5 || !k.alive || k.hp <= 0) return;      // whoever finished a tank keeps the credit
     if (k.shield > 0 && !through) {
       const soak = Math.min(k.shield, amount);
       k.shield -= soak; amount -= soak;
