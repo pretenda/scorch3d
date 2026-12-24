@@ -694,6 +694,8 @@ export class World {
       v.kick = Math.max(0, v.kick - dt * 2.2);
       if (v.dead) {
         v.dome.visible = v.chute.visible = false;
+        const h = this.terrain.heightAt(k.x, k.z);      // a wreck drops into the hole it made
+        if (k.y > h) k.y = Math.max(h, k.y - (v.fall = (v.fall || 0) + 36 * dt) * dt); else v.fall = 0;
         if (Math.random() < dt * 9) this.soft(this.smoke, k.x, k.y + 2.6, k.z, { vx: wobble(), vy: 3, vz: wobble(), drag: 0.3, rise: 1, size: [1.2, 6], span: 3.4, colour: ['#15110e', '#4d4842'], alpha: 0.5 });
         if (Math.random() < dt * 7) this.soft(this.fire, k.x + wobble() * 0.7, k.y + 2, k.z + wobble() * 0.7, { vy: 3, size: [1.3, 0.4], span: 0.6, colour: ['#ffb44a', '#c02a05'], glow: 1.8, alpha: 0.8 });
         continue;

@@ -61,4 +61,7 @@ shield strength, tunnelling warhead counts or money earned, so those are this ga
 marked `(ours)` in `js/weapons.js`. One original pixel is `PX` (0.44) metres here. The original's Earth
 Disrupter is left out, because ground here never hangs in the air for it to bring down.
 
+A destroyed tank sets off one of the weapons on the spot, with its full effect, so it can take others
+with it. `DEATHS` in `js/weapons.js` lists which ones and how often.
+
 Three.js r186 is in `vendor/` under the MIT licence. PeerJS 1.5.5 is there too, also MIT.
