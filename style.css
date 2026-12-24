@@ -52,9 +52,9 @@ button[aria-pressed=true]{background:var(--deep);color:#fff}
 #gear button:not([aria-pressed=true]){background:#cfdfe6}
 #fire{background:var(--hot);color:#1d0a03;font:800 34px var(--head)}
 
-#panel{position:fixed;inset:0;display:grid;padding:22px clamp(14px,5vw,72px);overflow:auto;pointer-events:none}
+#panel{position:fixed;inset:0;display:grid;padding:22px clamp(14px,5vw,72px);overflow:auto;overscroll-behavior:contain} /* Never pointer-events:none here: iPhone Safari then will not scroll it by touch (WebKit bug 183870). */
 #panel:empty{display:none}
-#panel>section{pointer-events:auto;width:min(900px,100%);margin:auto;padding:24px;border-radius:9px;background:var(--paper);user-select:text}
+#panel>section{width:min(900px,100%);margin:auto;padding:24px;border-radius:9px;background:var(--paper);user-select:text}
 #panel>section.start{width:min(540px,100%);margin:auto auto auto 0;padding:0;background:none}
 #panel>section.small{width:min(400px,100%)}
 .start .card{padding:18px;border-radius:9px;background:var(--paper)}
